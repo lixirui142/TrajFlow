@@ -6,11 +6,12 @@ if ! command -v tmux &> /dev/null; then
     exit 1
 fi
 
-rm -rf ./tmp_download
-mkdir -p ./tmp_download
+
 
 # Create a new tmux session
 SESSION_NAME="download_session"
+BATCH_SIZE=8
+START_INDEX=1
 tmux new-session -d -s "$SESSION_NAME" -n "main_window"
 
 # Function to download and extract files in a tmux pane
@@ -42,33 +43,41 @@ process_split_in_pane() {
     file_name_history="navtrain_history_${split}.tgz"
 
     # Download the first file (current split) in the current pane
-    download_file_in_pane "https://s3.eu-central-1.amazonaws.com/avg-projects-2/navsim/navtrain_current_${split}.tgz" "$file_name_current"
+    download_file_in_pane "https://hf-mirror.com/datasets/OpenDriveLab/OpenScene/resolve/main/navsim/navtrain_current_${split}.tgz" "$file_name_current"
     
     # Extract and sync files in the current pane (after the download is complete)
-    extract_and_sync_in_pane "./tmp_download/$file_name_current" "current_split_${split}"
+    # extract_and_sync_in_pane "./tmp_download/$file_name_current" "current_split_${split}"
     
     # Once the first download starts, split the window to handle the second download
     tmux split-window -h -t "$SESSION_NAME"
 
     # Download and extract the second file (history split) in the new pane
-    download_file_in_pane "https://s3.eu-central-1.amazonaws.com/avg-projects-2/navsim/navtrain_history_${split}.tgz" "$file_name_history"
+    download_file_in_pane "https://hf-mirror.com/datasets/OpenDriveLab/OpenScene/resolve/main/navsim/navtrain_history_${split}.tgz" "$file_name_history"
     
     # Extract and sync files in the new pane (after the second download is complete)
-    extract_and_sync_in_pane "./tmp_download/$file_name_history" "history_split_${split}"
+    # extract_and_sync_in_pane "./tmp_download/$file_name_history" "history_split_${split}"
 }
 
 # Download and extract the OpenScene dataset in its own tmux pane
-tmux new-window -t "$SESSION_NAME" -n "openscene"
-download_file_in_pane "https://huggingface.co/datasets/OpenDriveLab/OpenScene/resolve/main/openscene-v1.1/openscene_metadata_trainval.tgz" "openscene_metadata_trainval.tgz"
-tmux send-keys -t "$SESSION_NAME" "echo 'Extracting OpenScene metadata...'; tar -xzf ./tmp_download/openscene_metadata_trainval.tgz -C ./tmp_download; rm ./tmp_download/openscene_metadata_trainval.tgz; mv ./tmp_download/openscene-v1.1/meta_datas trainval_navsim_logs; rm -rf ./tmp_download/openscene-v1.1" C-m
+# tmux new-window -t "$SESSION_NAME" -n "openscene"
+# download_file_in_pane "https://hf-mirror.com/datasets/OpenDriveLab/OpenScene/resolve/main/openscene-v1.1/openscene_metadata_trainval.tgz" "openscene_metadata_trainval.tgz"
+# tmux send-keys -t "$SESSION_NAME" "echo 'Extracting OpenScene metadata...'; tar -xzf ./tmp_download/openscene_metadata_trainval.tgz -C ./tmp_download; rm ./tmp_download/openscene_metadata_trainval.tgz; mv ./tmp_download/openscene-v1.1/meta_datas trainval_navsim_logs; rm -rf ./tmp_download/openscene-v1.1" C-m
 
 # Create target directory for extracted files
-mkdir -p trainval_sensor_blobs/trainval
+# mkdir -p trainval_sensor_blobs/trainval
 
 # Create tmux panes for downloading and processing splits
-for split in {1..4}; do
+
+batch_start=$START_INDEX
+batch_end=$((START_INDEX + BATCH_SIZE - 1))
+
+echo "--- Starting Batch: Splits $batch_start to $batch_end ---"
+
+for (( split=batch_start; split<=batch_end; split++ )); do
+    echo "Launching tmux window for split $split..."
     tmux new-window -t "$SESSION_NAME" -n "split_${split}"  # Create a new window for each split
     process_split_in_pane "$split"
 done
 
+echo "--- Batch $batch_start-$batch_end Finished ---"
 tmux attach-session -t "$SESSION_NAME"  # Attach to the tmux sessionw
