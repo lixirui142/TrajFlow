@@ -127,6 +127,7 @@ def _get_ce_cost(gt_valid: torch.Tensor, pred_logits: torch.Tensor) -> torch.Ten
     gt_valid_expanded = gt_valid[:, :, None].detach().float()  # (b, n, 1)
     pred_logits_expanded = pred_logits[:, None, :].detach()  # (b, 1, n)
 
+    #nan solution. https://github.com/hustvl/DiffusionDrive/issues/76s
     max_val = torch.relu(-pred_logits_expanded)
     helper_term = max_val + torch.log(
         torch.exp(-max_val) + torch.exp(-pred_logits_expanded - max_val)

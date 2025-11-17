@@ -15,3 +15,6 @@ config:
 
 checkpoint_path: null
 lr: 6e-4
+
+# https://github.com/hustvl/DiffusionDrive/issues/22#issuecomment-2566085213
+# I used a single A-100 with 3e-4 learning rate with a batch size of 256 and got a PDMS score of 87.3

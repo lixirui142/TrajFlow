@@ -547,6 +547,7 @@ class TrajectoryHead(nn.Module):
             poses_cls = poses_cls_list[-1]
             x_start = poses_reg[...,:2]
             x_start = self.norm_odo(x_start)
+            # Issue: https://github.com/hustvl/DiffusionDrive/issues/43
             img = self.diffusion_scheduler.step(
                 model_output=x_start,
                 timestep=k,
