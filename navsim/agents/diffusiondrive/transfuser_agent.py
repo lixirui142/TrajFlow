@@ -9,7 +9,7 @@ import pytorch_lightning as pl
 from navsim.agents.abstract_agent import AbstractAgent
 from navsim.agents.diffusiondrive.transfuser_config import TransfuserConfig
 
-from navsim.agents.diffusiondrive.transfuser_model_v2 import V2TransfuserModel as TransfuserModel
+from navsim.agents.diffusiondrive.transfuser_model_v2_reward_vad import V2TransfuserModel as TransfuserModel
 
 from navsim.agents.diffusiondrive.transfuser_callback import TransfuserCallback 
 from navsim.agents.diffusiondrive.transfuser_loss import transfuser_loss
@@ -57,9 +57,9 @@ class TransfuserAgent(AbstractAgent):
         # import ipdb; ipdb.set_trace()
         if self._checkpoint_path:
             if torch.cuda.is_available():
-                checkpoint = torch.load(self._checkpoint_path)
+                checkpoint = torch.load(self._checkpoint_path, weights_only=True)
             else:
-                checkpoint = torch.load(self._checkpoint_path, map_location=torch.device('cpu'))
+                checkpoint = torch.load(self._checkpoint_path, map_location=torch.device('cpu'), weights_only=True)
             
             state_dict = checkpoint['state_dict']
             
@@ -67,7 +67,7 @@ class TransfuserAgent(AbstractAgent):
             state_dict = {k.replace('agent.', ''): v for k, v in state_dict.items()}
             
             # Load state dict and get info about missing and unexpected keys
-            missing_keys, unexpected_keys = self.load_state_dict(state_dict, strict=False)
+            missing_keys, unexpected_keys = self.load_state_dict(state_dict)
             
             if missing_keys:
                 print(f"Missing keys when loading pretrained weights: {missing_keys}")
@@ -82,9 +82,9 @@ class TransfuserAgent(AbstractAgent):
     def initialize(self) -> None:
         """Inherited, see superclass."""
         if torch.cuda.is_available():
-            state_dict: Dict[str, Any] = torch.load(self._checkpoint_path)["state_dict"]
+            state_dict: Dict[str, Any] = torch.load(self._checkpoint_path, weights_only=True)["state_dict"]
         else:
-            state_dict: Dict[str, Any] = torch.load(self._checkpoint_path, map_location=torch.device("cpu"))[
+            state_dict: Dict[str, Any] = torch.load(self._checkpoint_path, map_location=torch.device("cpu"), weights_only=True)[
                 "state_dict"
             ]
         self.load_state_dict({k.replace("agent.", ""): v for k, v in state_dict.items()})

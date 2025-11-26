@@ -28,6 +28,10 @@ from navsim.planning.simulation.planner.pdm_planner.simulation.pdm_simulator imp
 from navsim.planning.simulation.planner.pdm_planner.scoring.pdm_scorer import PDMScorer
 from navsim.planning.metric_caching.metric_cache import MetricCache
 
+import warnings
+
+warnings.filterwarnings("ignore")
+
 logger = logging.getLogger(__name__)
 
 CONFIG_PATH = "config/pdm_scoring"

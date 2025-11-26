@@ -13,11 +13,20 @@ from navsim.common.dataclasses import SceneFilter
 from navsim.common.dataloader import SceneLoader
 from navsim.planning.training.dataset import CacheOnlyDataset, Dataset
 from navsim.planning.training.agent_lightning_module import AgentLightningModule
+from navsim.agents.dp.dp_agent import DPAgent
+
+import os
+
+import warnings
+
+warnings.filterwarnings("ignore")
 
 logger = logging.getLogger(__name__)
 
 CONFIG_PATH = "config/training"
-CONFIG_NAME = "default_training"
+# CONFIG_NAME = "default_training"
+CONFIG_NAME = os.environ["TRAIN_CONFIG"]
+print("config name", CONFIG_NAME)
 
 
 def build_datasets(cfg: DictConfig, agent: AbstractAgent) -> Tuple[Dataset, Dataset]:

@@ -113,7 +113,42 @@ def py_sigmoid_focal_loss(pred,
     loss = weight_reduce_loss(loss, weight, reduction, avg_factor)
     return loss
 
+class DiffLossComputer(nn.Module):
+    def __init__(self,config: TransfuserConfig):
+        self._config = config
+        super(DiffLossComputer, self).__init__()
 
+    def forward(self, poses_reg, targets):
+        """
+        pred_traj: (bs, 20, 8, 3)
+        pred_cls: (bs, 20)
+        plan_anchor: (bs,20, 8, 2)
+        targets['trajectory']: (bs, 8, 3)
+        """
+        # Calculate regression loss
+        reg_loss = F.mse_loss(poses_reg.float(), targets.float(), reduction="mean")
+        # import ipdb; ipdb.set_trace()
+        # Combine classification and regression losses
+        return reg_loss
+    
+
+class CELossComputer(nn.Module):
+    def __init__(self,config: TransfuserConfig):
+        self._config = config
+        super(CELossComputer, self).__init__()
+
+    def forward(self, probs_logits, probs_gt):
+        """
+        pred_traj: (bs, 20, 8, 3)
+        pred_cls: (bs, 20)
+        plan_anchor: (bs,20, 8, 2)
+        targets['trajectory']: (bs, 8, 3)
+        """
+        # Calculate regression loss
+        pred_loss = F.cross_entropy(
+            probs_logits, probs_gt
+        )
+        return pred_loss
 class LossComputer(nn.Module):
     def __init__(self,config: TransfuserConfig):
         self._config = config

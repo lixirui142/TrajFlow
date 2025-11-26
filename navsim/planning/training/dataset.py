@@ -128,6 +128,8 @@ class CacheOnlyDataset(torch.utils.data.Dataset):
             data_dict_path = token_path / (builder.get_unique_name() + ".gz")
             data_dict = load_feature_target_from_pickle(data_dict_path)
             targets.update(data_dict)
+        
+        features["token"] = token
 
         return (features, targets)
 
@@ -229,6 +231,8 @@ class Dataset(torch.utils.data.Dataset):
             data_dict = load_feature_target_from_pickle(data_dict_path)
             targets.update(data_dict)
 
+        features["token"] = token
+
         return (features, targets)
 
     def cache_dataset(self) -> None:
@@ -284,5 +288,7 @@ class Dataset(torch.utils.data.Dataset):
                 features.update(builder.compute_features(agent_input))
             for builder in self._target_builders:
                 targets.update(builder.compute_targets(scene))
+
+        features["token"] = token
 
         return (features, targets)
