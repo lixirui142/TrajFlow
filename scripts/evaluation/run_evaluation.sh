@@ -1,4 +1,4 @@
-CKPT="/mnt/pfs-am/e2e-data/lixirui/navsim_workplace/exp/transfuser_reward_dp_v2/agent_v0.pt"
+CKPT="/mnt/pfs-am/e2e-data/lixirui/navsim_workplace/exp/transfuser_reward_dp_v3/agent_v0.pt"
 
 python $NAVSIM_DEVKIT_ROOT/navsim/planning/script/run_pdm_score.py \
         train_test_split=navtest \

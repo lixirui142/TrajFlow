@@ -858,19 +858,19 @@ class TrajectoryHead(nn.Module):
         # drop_mask[:, 4] = False
 
         # max ep_and_pdm_score
-        drop_mask = torch.ones((bs, NUM_REWARDS), dtype=torch.bool, device=device)
-        drop_mask[:, 4] = False
-        drop_mask[:, -1] = False
+        # drop_mask = torch.ones((bs, NUM_REWARDS), dtype=torch.bool, device=device)
+        # drop_mask[:, 4] = False
+        # drop_mask[:, -1] = False
 
         # ABL: max pdm score
         # drop_mask = torch.ones((bs, NUM_REWARDS), dtype=torch.bool, device=device)
         # drop_mask[:,-1] = False
         
         # ABL: partial max
-        # drop_mask = torch.tensor([[False, False, True, True, True, False, True, False, False]], dtype=torch.bool, device = device).expand(bs, -1)
+        drop_mask = torch.tensor([[False, False, True, True, True, False, True, False, False]], dtype=torch.bool, device = device).expand(bs, -1)
         reward_cond_emb = self.reward_cond_encoder(max_rewards, drop_mask)
         if DEBUG:
-            target_traj = targets["trajectory"]
+            # target_traj = targets["trajectory"]
             sampling_record = []
         for k in roll_timesteps[:]:
             

@@ -14,7 +14,7 @@ from navsim.agents.diffusiondrive.modules.blocks import linear_relu_ln,bias_init
 from navsim.agents.diffusiondrive.modules.multimodal_loss import DiffLossComputer, LossComputer
 from torch.nn import TransformerDecoder,TransformerDecoderLayer
 from typing import Any, List, Dict, Optional, Union
-
+# from diffusers.pipelines.flux import FluxPipeline
 from navsim.agents.diffusiondrive.dp_model import DPHead
 import os
 

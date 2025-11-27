@@ -41,6 +41,7 @@ class Upsample1d(nn.Module):
     def forward(self, x):
         return self.conv(x)
 
+# V1
 class SinusoidalPosEmb(nn.Module):
     def __init__(self, dim):
         super().__init__()
