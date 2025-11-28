@@ -94,7 +94,7 @@ class TransfuserConfig:
     num_bounding_boxes: int = 30
 
     # loss weights
-    trajectory_weight: float = 10.0
+    trajectory_weight: float = 50.0
     trajectory_cls_weight: float = 1.0
     trajectory_reg_weight: float = 1.0
     diff_loss_weight: float = 1.0
