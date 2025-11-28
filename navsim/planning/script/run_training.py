@@ -99,7 +99,7 @@ def main(cfg: DictConfig) -> None:
     logger.info(f"Path where all results are stored: {cfg.output_dir}")
 
     logger.info("Building Agent")
-    agent: AbstractAgent = instantiate(cfg.agent)
+    agent: AbstractAgent = instantiate(cfg.agent, training_epochs = cfg.trainer.params.max_epochs)
 
     logger.info("Building Lightning Module")
     lightning_module = AgentLightningModule(

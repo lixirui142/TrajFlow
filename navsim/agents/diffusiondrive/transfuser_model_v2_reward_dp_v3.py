@@ -18,7 +18,7 @@ from torch.nn import TransformerDecoder,TransformerDecoderLayer
 from typing import Any, List, Dict, Optional, Union
 from torch.utils.data import default_collate
 from scipy.stats import gaussian_kde
-from navsim.agents.diffusiondrive.utils import RewardConditionEncoder, REWARD_KEYS, RewardEncoderV2
+from navsim.agents.diffusiondrive.utils import RewardConditionEncoder, REWARD_KEYS, RewardEncoderV2, RewardEncoderV3
 
 import os
 
@@ -28,7 +28,6 @@ TIME_INTERVAL = 0.5
 ACTION_DIM_IN = 4
 ACTION_DIM_OUT = 4
 ACTION_DIM_ORI = 3
-NUM_REWARDS = 9
 REWARD_DIM_IN = 64
 # V2: use keyval instead of upscaled bev feature map for scene cross attention
 
@@ -104,6 +103,8 @@ class V2TransfuserModel(nn.Module):
             d_model=config.tf_d_model,
             n_layers=config.transformer_n_layers,
             config=config,
+            reward_encoder=config.reward_encoder,
+            reward_injection=config.reward_injection
         )
         # self.bev_proj = nn.Sequential(
         #     *linear_relu_ln(256, 1, 1,320),
@@ -469,6 +470,7 @@ class CustomTransformerDecoderLayer(nn.Module):
                  d_model,
                  d_ffn,
                  config,
+                 ada_dim = None
                  ):
         super().__init__()
 
@@ -495,7 +497,7 @@ class CustomTransformerDecoderLayer(nn.Module):
             GEGLU(config.tf_d_model, config.tf_d_ffn),
             nn.Linear(config.tf_d_ffn, config.tf_d_model),
         )
-        ada_dim = config.tf_d_model
+        ada_dim = config.tf_d_model if ada_dim is None else ada_dim
         self.norm1 = AdaLayerNormContinuous(config.tf_d_model, ada_dim)
         self.norm2 = AdaLayerNormContinuous(config.tf_d_model, ada_dim)
         self.norm3 = AdaLayerNormContinuous(config.tf_d_model, ada_dim)
@@ -550,6 +552,8 @@ class CustomTransformerDecoder(nn.Module):
         decoder_layer, 
         num_layers,
         d_model,
+        reward_injection = "concat",
+        num_rewards = 9
     ):
         super().__init__()
         torch._C._log_api_usage_once(f"torch.nn.modules.{self.__class__.__name__}")
@@ -563,13 +567,15 @@ class CustomTransformerDecoder(nn.Module):
             nn.Mish(),
             nn.Linear(d_model * 4, d_model),
         )
-        self.traj_pos_emb = SeqPosEmb(d_model, max_len=HORIZON)
-        self.reward_pos_emb = nn.Parameter(torch.randn(1, NUM_REWARDS, d_model) * 0.02)
 
-        self.type_emb_reward = nn.Parameter(torch.randn(1, 1, d_model) * 0.02)
-        self.type_emb_traj = nn.Parameter(torch.randn(1, 1, d_model) * 0.02)
+        self.traj_pos_emb = SeqPosEmb(d_model, max_len=HORIZON)
+        if reward_injection in ["concat", "cross"]:
+            self.reward_pos_emb = nn.Parameter(torch.randn(1, num_rewards, d_model) * 0.02)
+            self.type_emb_reward = nn.Parameter(torch.randn(1, 1, d_model) * 0.02)
+            self.type_emb_traj = nn.Parameter(torch.randn(1, 1, d_model) * 0.02)
 
         self.input_norm = nn.LayerNorm(d_model)
+        self.reward_injection = reward_injection
     
     def forward(self, 
                 sample, 
@@ -593,20 +599,31 @@ class CustomTransformerDecoder(nn.Module):
         batch_size, traj_len, _ = sample.shape
         device = sample.device
 
-        cond_embed = time_embed
-
         traj_emb = self.proj_in_traj(sample)
-
-        reward_emb = reward_cond_emb + self.reward_pos_emb + self.type_emb_reward
         pos_ids = torch.arange(traj_len, device=device).unsqueeze(0)
         t_pos_emb = self.traj_pos_emb(pos_ids)
+        traj_emb = traj_emb + t_pos_emb
 
-        traj_emb = traj_emb + t_pos_emb + self.type_emb_traj
+        input_tokens = traj_emb
+        cross_tokens = bev_feature
+        cond_embed = time_embed
 
-        input_tokens = torch.cat([reward_emb, traj_emb], dim=1)
+        if self.reward_injection in ["concat", "cross"]:
+            reward_emb = reward_cond_emb + self.reward_pos_emb + self.type_emb_reward
+            if self.reward_injection == "concat":
+                traj_emb = traj_emb + self.type_emb_traj
+                input_tokens = torch.cat([reward_emb, traj_emb], dim=1)
+            elif self.reward_injection == "cross":
+                bev_feature = bev_feature + self.type_emb_traj
+                cross_tokens = torch.cat([reward_emb, bev_feature], dim=1)
+        elif self.reward_injection == "adaln":
+            cond_embed = torch.cat([time_embed, reward_cond_emb], dim = -1)
+        
         input_tokens = self.input_norm(input_tokens)
+
         for mod in self.layers:
-            input_tokens = mod(input_tokens,bev_feature, agents_feature, cond_embed)
+            input_tokens = mod(input_tokens,cross_tokens, agents_feature, cond_embed)
+        
         x_pred = self.proj_out(input_tokens)[:,-traj_len:,:]
         return x_pred
 
@@ -614,7 +631,9 @@ class CustomTransformerDecoder(nn.Module):
 class TrajectoryHead(nn.Module):
     """Trajectory prediction head."""
 
-    def __init__(self, num_poses: int, d_ffn: int, d_model: int, n_layers: str, config: TransfuserConfig):
+    def __init__(self, num_poses: int, d_ffn: int, d_model: int, n_layers: str, config: TransfuserConfig,
+                 reward_encoder = "v2",
+                 reward_injection = "concat"):
         """
         Initializes trajectory head.
         :param num_poses: number of (x,y,θ) poses to predict
@@ -641,8 +660,9 @@ class TrajectoryHead(nn.Module):
         #     self.reward_pack = pickle.load(f)
         
         self.reward_pack = None
+        self.reward_pack_path = config.reward_pack_path
         
-        traj_list_path = "/mnt/pfs-am/e2e-data/lixirui/navsim_workplace/gtrs/traj_final/8192.npy"
+        traj_list_path = config.traj_list_path
         traj_list = np.load(traj_list_path)[:,4::5,:]
 
         self.traj_list = nn.Parameter(
@@ -661,22 +681,36 @@ class TrajectoryHead(nn.Module):
         #     nn.Linear(d_model, d_model),
         # )
 
+        ada_dim = config.tf_d_model * 2 if reward_injection == "adaln" else config.tf_d_model
         diff_decoder_layer = CustomTransformerDecoderLayer(
             num_poses=num_poses,
             d_model=d_model,
             d_ffn=d_ffn,
             config=config,
+            ada_dim = ada_dim
         )
-        self.diff_decoder = CustomTransformerDecoder(diff_decoder_layer, n_layers, d_model)
+        
+        merge_tokens = (reward_injection == "adaln")
+        if reward_encoder == "v2":
+            self.reward_cond_encoder = RewardEncoderV2(condition_dim=d_model,merge_tokens=merge_tokens)
+        elif reward_encoder == "v3":
+            self.reward_cond_encoder = RewardEncoderV3(condition_dim=d_model,merge_tokens=merge_tokens)
+        self.num_rewards = self.reward_cond_encoder.num_rewards
+        
+        # self.reward_encoder = reward_encoder
 
-        self.reward_cond_encoder = RewardEncoderV2(condition_dim=d_model)
+        self.reward_injection = reward_injection
+        self.diff_decoder = CustomTransformerDecoder(diff_decoder_layer, n_layers, d_model, reward_injection = reward_injection, num_rewards=self.num_rewards)
+        # num_reward = 5 if reward_encoder == "v3" else 9
+
+
 
         # self.loss_computer = DiffLossComputer(config)
 
         self.inference_num_timesteps = config.inference_num_timesteps
     
     def load_rewards(self):
-        reward_pack_path = "/mnt/pfs-am/e2e-data/lixirui/navsim_workplace/dataset/traj_pdm_v2/ori/navtrain_8192_density.pkl"
+        reward_pack_path = self.reward_pack_path
         with open(reward_pack_path, "rb") as f:
             self.reward_pack = pickle.load(f)
 
@@ -719,18 +753,18 @@ class TrajectoryHead(nn.Module):
         sampled_rewards = []
         sampled_trajs = []
         for reward in reward_list:
-            if "prob_density" not in reward:
-                scores = reward["pdm_score"]
-                jittered_scores = scores + np.random.normal(0, 1e-4, size=len(scores))
+            # if "prob_density" not in reward:
+            #     scores = reward["pdm_score"]
+            #     jittered_scores = scores + np.random.normal(0, 1e-4, size=len(scores))
         
-                try:
-                    kde = gaussian_kde(jittered_scores)
-                    density = kde(jittered_scores)
-                except:
-                    density = np.ones_like(scores) # Fallback
-            else:
-                # --- 1. 计算权重 (保持原有逻辑) ---
-                density = reward["prob_density"]
+            #     try:
+            #         kde = gaussian_kde(jittered_scores)
+            #         density = kde(jittered_scores)
+            #     except:
+            #         density = np.ones_like(scores) # Fallback
+            # else:
+            #     # --- 1. 计算权重 (保持原有逻辑) ---
+            density = reward["prob_density"]
             epsilon = 1e-8
             inverse_density = 1.0 / (density + epsilon)
             
@@ -745,7 +779,12 @@ class TrajectoryHead(nn.Module):
                 p=weights
             )
 
-            sampled_trajs.append(traj_list[torch.from_numpy(resampled_indices)])
+            if "traj_mask" in reward:
+                cur_traj_list = traj_list[torch.from_numpy(reward["traj_mask"])]
+            else:
+                cur_traj_list = traj_list
+
+            sampled_trajs.append(cur_traj_list[torch.from_numpy(resampled_indices)])
             
             # --- 3. 字典切片 ---
             # 创建一个新的单样本字典，包含所有 key 切片后的数据
@@ -818,6 +857,13 @@ class TrajectoryHead(nn.Module):
         
         return drop_mask
 
+    def get_partial_max_drop_mask(self, device, batch_size):
+        if self.num_rewards == 5:
+            drop_mask = [True, False, True, False, False]
+        elif self.num_rewards == 9:
+            drop_mask = [False, False, True, True, True, False, True, False, False]
+        drop_mask = torch.tensor([drop_mask], dtype=torch.bool, device = device).expand(batch_size, -1)
+        return drop_mask
 
     def forward_train(self, agents_query, keyval, targets=None, token = None) -> Dict[str, torch.Tensor]:
         
@@ -827,7 +873,7 @@ class TrajectoryHead(nn.Module):
         device = agents_query.device
         reward_list = [self.reward_pack[tk] for tk in token]
         resampled_trajs, resampled_rewards = self.traj_sampling(self.traj_list, reward_list)
-        drop_mask = self.generate_drop_mask(agents_query.shape[0] * self.num_traj_sample, NUM_REWARDS)
+        drop_mask = self.generate_drop_mask(agents_query.shape[0] * self.num_traj_sample, self.num_rewards)
         resampled_rewards = {k: v.view(-1).to(device) for k, v in resampled_rewards.items()}
 
         reward_cond_emb = self.reward_cond_encoder(resampled_rewards, drop_mask)
@@ -875,32 +921,34 @@ class TrajectoryHead(nn.Module):
         noise = torch.randn([bs, node_num, ACTION_DIM_OUT], device=device)
         img = noise
 
-        keys = REWARD_KEYS
+        keys = self.reward_cond_encoder.reward_keys
         max_rewards = {key: torch.ones([bs]).to(device) for key in keys}
 
+        cfg = False
+
         # ABL: all max
-        # drop_mask = torch.zeros((bs, NUM_REWARDS), dtype=torch.bool, device=device)
+        # drop_mask = torch.zeros((bs, self.num_rewards), dtype=torch.bool, device=device)
 
         # ABL: min pdm score
         # max_rewards = {key: torch.zeros([bs]).to(device) for key in keys}
-        # drop_mask = torch.ones((bs, NUM_REWARDS), dtype=torch.bool, device=device)
+        # drop_mask = torch.ones((bs, self.num_rewards), dtype=torch.bool, device=device)
         # drop_mask[:,-1] = False
         
         # max NC   
-        # drop_mask = torch.ones((bs, NUM_REWARDS), dtype=torch.bool, device=device)
+        # drop_mask = torch.ones((bs, self.num_rewards), dtype=torch.bool, device=device)
         # drop_mask[:, 0] = False
 
         # max EP
-        # drop_mask = torch.ones((bs, NUM_REWARDS), dtype=torch.bool, device=device)
+        # drop_mask = torch.ones((bs, self.num_rewards), dtype=torch.bool, device=device)
         # drop_mask[:, 4] = False
 
         # max ep_and_pdm_score
-        # drop_mask = torch.ones((bs, NUM_REWARDS), dtype=torch.bool, device=device)
+        # drop_mask = torch.ones((bs, self.num_rewards), dtype=torch.bool, device=device)
         # drop_mask[:, 4] = False
         # drop_mask[:, -1] = False
 
         # ABL: max pdm score
-        # drop_mask = torch.ones((bs, NUM_REWARDS), dtype=torch.bool, device=device)
+        # drop_mask = torch.ones((bs, self.num_rewards), dtype=torch.bool, device=device)
         # drop_mask[:,-1] = False
         
         # ABL: partial max
@@ -912,10 +960,43 @@ class TrajectoryHead(nn.Module):
 
         # ABL: cfg
         cfg = True
-        cfg_scale = 7.0
-        drop_mask = torch.tensor([[False, False, True, True, True, False, True, False, False]], dtype=torch.bool, device = device).expand(bs, -1)
-        drop_mask_neg = torch.ones((bs, NUM_REWARDS), dtype=torch.bool, device=device)
+        cfg_scale = 5.0
+        drop_mask = self.get_partial_max_drop_mask(device, bs)
+        drop_mask_neg = torch.ones((bs, self.num_rewards), dtype=torch.bool, device=device)
         reward_cond_emb_neg = self.reward_cond_encoder(max_rewards, drop_mask_neg)
+
+        # ABL cfg all max
+        # cfg = True
+        # cfg_scale = 5.0
+        # drop_mask = torch.zeros((bs, self.num_rewards), dtype=torch.bool, device=device)
+        # drop_mask_neg = torch.ones((bs, self.num_rewards), dtype=torch.bool, device=device)
+        # reward_cond_emb_neg = self.reward_cond_encoder(max_rewards, drop_mask_neg)
+
+        # ABL: cfg neg prompt
+        # cfg = True
+        # cfg_scale = 5.0
+        # drop_mask = torch.tensor([[False, False, True, True, True, False, True, False, False]], dtype=torch.bool, device = device).expand(bs, -1)
+        # min_rewards = {key: torch.zeros([bs]).to(device) for key in keys}
+        # drop_mask_neg = torch.zeros((bs, self.num_rewards), dtype=torch.bool, device=device)
+        # reward_cond_emb_neg = self.reward_cond_encoder(min_rewards, drop_mask_neg)
+
+
+        # ABL: cfg v2
+        # cfg = True
+        # cfg_scale = 5.0
+        # drop_mask = torch.tensor([[False, False, True, True, True, False, True, False, False]], dtype=torch.bool, device = device).expand(bs, -1)
+        # min_rewards = {key: torch.zeros([bs]).to(device) for key in keys}
+        # # drop_mask_neg = torch.zeros((bs, self.num_rewards), dtype=torch.bool, device=device)
+        # reward_cond_emb_neg = self.reward_cond_encoder(min_rewards, drop_mask)
+
+
+        # ABL: cfg v3
+        # cfg = True
+        # cfg_scale = 5.0
+        # drop_mask = torch.tensor([[False, False, True, True, True, False, True, False, False]], dtype=torch.bool, device = device).expand(bs, -1)
+        # min_rewards = {key: torch.zeros([bs]).to(device) for key in keys}
+        # drop_mask_neg = torch.tensor([[False, False, True, True, True, False, True, True, True]], dtype=torch.bool, device = device).expand(bs, -1)
+        # reward_cond_emb_neg = self.reward_cond_encoder(min_rewards, drop_mask_neg)
 
         reward_cond_emb = self.reward_cond_encoder(max_rewards, drop_mask)
 
@@ -923,11 +1004,6 @@ class TrajectoryHead(nn.Module):
             keyval = torch.cat([keyval, keyval], dim = 0)
             agents_query = torch.cat([agents_query, agents_query], dim = 0)
             reward_cond_emb = torch.cat([reward_cond_emb_neg, reward_cond_emb], dim = 0)
-
-
-        if DEBUG:
-            # target_traj = targets["trajectory"]
-            sampling_record = []
 
     
         for i, k in enumerate(roll_timesteps[:]):
@@ -957,19 +1033,5 @@ class TrajectoryHead(nn.Module):
             prev_sample = sample + (timestep_next - timestep) * v_pred
             img = prev_sample
             pred_original_sample = x_pred
-            if DEBUG:
-                sampling_record.append([k.item(), sample[...,:2], pred_original_sample[...,:2], prev_sample[...,:2]])
-
-        if DEBUG:
-            import glob
-            save_dir = "exp_dir/reward_dp_agent_v3/agent_v0/partial_max"
-            sampling_records = glob.glob(f"{save_dir}/sampling_record*")
-            max_i = 0
-            sampling_idx = [int(rc.split("_")[-1]) for rc in sampling_records]
-            if len(sampling_idx) > 0:
-                max_i = max(max_i, max(sampling_idx) + 1)
-            output_path = f"{save_dir}/sampling_record_{max_i}"
-            
-            torch.save(sampling_record, output_path)
         ret_traj = self.denorm_odo(img)
         return {"trajectory": ret_traj}

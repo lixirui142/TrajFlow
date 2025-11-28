@@ -1,8 +1,8 @@
-_target_: navsim.agents.diffusiondrive.transfuser_agent_reward_dp.TransfuserAgent
+_target_: navsim.agents.diffusiondrive.transfuser_agent_reward_dp_v3.TransfuserAgent
 _convert_: 'all'
 
 config:
-  _target_: navsim.agents.diffusiondrive.transfuser_config_reward_dp.TransfuserConfig
+  _target_: navsim.agents.diffusiondrive.transfuser_config_reward_dp_v3_ep_0_1.TransfuserConfig
   _convert_: 'all'
 
   trajectory_sampling:
@@ -14,7 +14,7 @@ config:
   latent: False
 
 checkpoint_path: null
-lr: 3e-4 # origianl 6e-4
+lr: 6e-4 # origianl 6e-4
 
 # https://github.com/hustvl/DiffusionDrive/issues/22#issuecomment-2566085213
 # I used a single A-100 with 3e-4 learning rate with a batch size of 256 and got a PDMS score of 87.3
