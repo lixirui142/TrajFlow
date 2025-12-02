@@ -17,7 +17,7 @@
 
 # set -e # 遇到错误立即停止，防止无效的评估
 
-export TRAIN_CONFIG=default_training_bs32
+export TRAIN_CONFIG=default_training_bs16
 
 EXP_ID="0_0_fix3"
 
