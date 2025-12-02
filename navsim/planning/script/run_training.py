@@ -25,7 +25,7 @@ logger = logging.getLogger(__name__)
 
 CONFIG_PATH = "config/training"
 # CONFIG_NAME = "default_training"
-CONFIG_NAME = os.environ["TRAIN_CONFIG"]
+CONFIG_NAME = os.environ["TRAIN_CONFIG"] if "TRAIN_CONFIG" in os.environ else "default_training"
 print("config name", CONFIG_NAME)
 
 

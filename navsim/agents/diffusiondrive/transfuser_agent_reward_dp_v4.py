@@ -9,11 +9,11 @@ import pytorch_lightning as pl
 from navsim.agents.abstract_agent import AbstractAgent
 from navsim.agents.diffusiondrive.transfuser_config import TransfuserConfig
 
-from navsim.agents.diffusiondrive.transfuser_model_v2_reward_dp_v4 import V2TransfuserModel as TransfuserModel
+from navsim.agents.diffusiondrive.transfuser_model_v2_reward_dp_v3 import V2TransfuserModel as TransfuserModel
 
 from navsim.agents.diffusiondrive.transfuser_callback import TransfuserCallback 
 from navsim.agents.diffusiondrive.transfuser_loss import transfuser_loss
-from navsim.agents.diffusiondrive.transfuser_features import TransfuserFeatureBuilder, TransfuserTargetBuilder
+from navsim.agents.diffusiondrive.transfuser_features_v4 import TransfuserFeatureBuilder, TransfuserTargetBuilder
 from navsim.common.dataclasses import SensorConfig
 from navsim.planning.training.abstract_feature_target_builder import AbstractFeatureBuilder, AbstractTargetBuilder
 from navsim.agents.diffusiondrive.modules.scheduler import WarmupCosLR
@@ -37,6 +37,7 @@ class TransfuserAgent(AbstractAgent):
         config: TransfuserConfig,
         lr: float,
         checkpoint_path: Optional[str] = None,
+        training_epochs = 100,
     ):
         """
         Initializes TransFuser agent.
@@ -48,6 +49,7 @@ class TransfuserAgent(AbstractAgent):
 
         self._config = config
         self._lr = lr
+        self._training_epochs = training_epochs
 
         self._checkpoint_path = checkpoint_path
         self._transfuser_model = TransfuserModel(config)
@@ -90,9 +92,22 @@ class TransfuserAgent(AbstractAgent):
         self.load_state_dict({k.replace("agent.", ""): v for k, v in state_dict.items()})
 
 
+    # def get_sensor_config(self) -> SensorConfig:
+    #     """Inherited, see superclass."""
+    #     return SensorConfig.build_sensors(include=[3], include_lidar = [2,3])
     def get_sensor_config(self) -> SensorConfig:
         """Inherited, see superclass."""
-        return SensorConfig.build_all_sensors(include=[3])
+        return SensorConfig(
+            cam_f0=[3],
+            cam_l0=[3],
+            cam_l1=[3],
+            cam_l2=[3],
+            cam_r0=[3],
+            cam_r1=[3],
+            cam_r2=[3],
+            cam_b0=[3],
+            lidar_pc=[2,3],
+        )
 
     def get_target_builders(self) -> List[AbstractTargetBuilder]:
         """Inherited, see superclass."""
@@ -118,6 +133,7 @@ class TransfuserAgent(AbstractAgent):
     def get_optimizers(self) -> Union[Optimizer, Dict[str, Union[Optimizer, LRScheduler]]]:
         """Inherited, see superclass."""
         return self.get_coslr_optimizers()
+        # return torch.optim.Adam(self._transfuser_model.parameters(), lr=self._lr)
 
     def get_step_lr_optimizers(self):
         optimizer = torch.optim.Adam(self._transfuser_model.parameters(), lr=self._lr, weight_decay=self._config.weight_decay)
@@ -171,7 +187,7 @@ class TransfuserAgent(AbstractAgent):
             optimizer=optimizer,
             lr=self._lr,
             min_lr=1e-6,
-            epochs=100,
+            epochs=self._training_epochs,
             warmup_epochs=3,
         )
         

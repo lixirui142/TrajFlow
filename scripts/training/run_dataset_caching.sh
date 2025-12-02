@@ -1,0 +1,3 @@
+export TRAIN_CONFIG=default_training_2lidar
+# cache dataset for training
+python navsim/planning/script/run_dataset_caching.py agent=reward_dp_agent_v4 experiment_name=reward_dp_agent_v4 train_test_split=navtrain

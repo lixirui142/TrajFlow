@@ -42,6 +42,7 @@ class TransfuserCallback(pl.Callback):
         self._num_rows = num_rows
         self._num_columns = num_columns
 
+
     def on_validation_epoch_start(self, trainer: pl.Trainer, lightning_module: pl.LightningModule) -> None:
         """Inherited, see superclass."""
         pass

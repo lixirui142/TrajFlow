@@ -953,18 +953,18 @@ class TrajectoryHead(nn.Module):
         
         # ABL: partial max
         # drop_mask = torch.tensor([[False, False, True, True, True, False, True, False, False]], dtype=torch.bool, device = device).expand(bs, -1)
-        drop_mask = self.get_partial_max_drop_mask(device, bs)
+        # drop_mask = self.get_partial_max_drop_mask(device, bs)
 
         # ABL: parital ep max
         # drop_mask = torch.tensor([[False, False, True, True, False, False, True, False, False]], dtype=torch.bool, device = device).expand(bs, -1)
         
 
         # ABL: cfg
-        # cfg = True
-        # cfg_scale = 5.0
-        # drop_mask = self.get_partial_max_drop_mask(device, bs)
-        # drop_mask_neg = torch.ones((bs, self.num_rewards), dtype=torch.bool, device=device)
-        # reward_cond_emb_neg = self.reward_cond_encoder(max_rewards, drop_mask_neg)
+        cfg = True
+        cfg_scale = 5.0
+        drop_mask = self.get_partial_max_drop_mask(device, bs)
+        drop_mask_neg = torch.ones((bs, self.num_rewards), dtype=torch.bool, device=device)
+        reward_cond_emb_neg = self.reward_cond_encoder(max_rewards, drop_mask_neg)
 
         # ABL cfg all max
         # cfg = True
@@ -998,6 +998,7 @@ class TrajectoryHead(nn.Module):
         # min_rewards = {key: torch.zeros([bs]).to(device) for key in keys}
         # drop_mask_neg = torch.tensor([[False, False, True, True, True, False, True, True, True]], dtype=torch.bool, device = device).expand(bs, -1)
         # reward_cond_emb_neg = self.reward_cond_encoder(min_rewards, drop_mask_neg)
+    
 
         reward_cond_emb = self.reward_cond_encoder(max_rewards, drop_mask)
 

@@ -85,23 +85,24 @@ class TransfuserConfig:
     #my
     inference_num_timesteps = 20
     transformer_n_layers = 4
-    num_traj_sample = 32
+    num_traj_sample = 20
     traj_list_path = "/mnt/pfs-am/e2e-data/lixirui/navsim_workplace/gtrs/traj_final/8192.npy"
     reward_pack_path = "/mnt/pfs-am/e2e-data/lixirui/navsim_workplace/dataset/traj_pdm_v2/ori/navtrain_8192_density.pkl"
-    reward_injection = "adaln"
+    reward_injection = "concat"
     reward_encoder = "v2"
+    min_lr = 1e-4
 
     # detection
     num_bounding_boxes: int = 30
 
     # loss weights
-    trajectory_weight: float = 50.0
-    trajectory_cls_weight: float = 1.0
-    trajectory_reg_weight: float = 1.0
-    diff_loss_weight: float = 1.0
-    agent_class_weight: float = 10.0
+    trajectory_weight: float = 40.0
+    trajectory_cls_weight: float = 10.0
+    trajectory_reg_weight: float = 8.0
+    diff_loss_weight: float = 20.0
+    agent_class_weight: float = 1.0
     agent_box_weight: float = 1.0
-    bev_semantic_weight: float = 10.0
+    bev_semantic_weight: float = 1.0
     use_ema: bool = False
     # BEV mapping
     bev_semantic_classes = {

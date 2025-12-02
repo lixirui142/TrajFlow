@@ -107,6 +107,8 @@ class TransfuserAgent(AbstractAgent):
     def forward(self, features: Dict[str, torch.Tensor], targets: Dict[str, torch.Tensor]=None) -> Dict[str, torch.Tensor]:
         """Inherited, see superclass."""
         return self._transfuser_model(features,targets=targets)
+
+
         
     def compute_loss(
         self,
@@ -170,6 +172,8 @@ class TransfuserAgent(AbstractAgent):
                 optimizer.add_param_group({'params': pg, **cfg})
         
         # scheduler = build_from_configs(optim.lr_scheduler, scheduler_cfg, optimizer=optimizer)
+        min_lr = self._config.min_lr if hasattr(self._config, "min_lr") else 1e-6
+
         scheduler = WarmupCosLR(
             optimizer=optimizer,
             lr=self._lr,
