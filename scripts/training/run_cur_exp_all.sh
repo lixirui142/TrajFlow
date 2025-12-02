@@ -11,11 +11,12 @@
 
 # echo "'$PROCESS_PATTERN' ended"
 # echo "-----------------------------------"
-
-
 bash scripts/training/run_cur_exp_fix2.sh
 bash scripts/training/run_cur_exp_fix3.sh
 bash scripts/training/run_cur_exp_fix4.sh
 bash scripts/training/run_cur_exp_0_1_fix2.sh
 
 bash scripts/training/run_cur_exp_fix2_bs32.sh
+bash scripts/training/run_cur_exp_fix2_bs16_ep400.sh
+
+
