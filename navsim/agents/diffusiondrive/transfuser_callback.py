@@ -51,10 +51,11 @@ class TransfuserCallback(pl.Callback):
         # Calculate the L2 norm of the gradients across all parameters
         # max_norm=float('inf') means we just measure the norm, we don't clip it here.
         grad_norm = torch.nn.utils.clip_grad_norm_(lightning_module.parameters(), max_norm=float('inf'))
-        
+        lr = next(iter(optimizer.param_groups))['lr']
         # Log the value. 'pl_module' allows us to access the logger easily.
         # on_step=True ensures we see it update every batch, not just every epoch.
-        lightning_module.log("grad_norm", grad_norm, on_step=True, on_epoch=False, prog_bar=True)
+        lightning_module.log("grad_norm", grad_norm, on_step=True, on_epoch=True, prog_bar=True)
+        lightning_module.log("lr", lr, on_step=True, on_epoch=True, prog_bar=True)
 
     def on_validation_epoch_start(self, trainer: pl.Trainer, lightning_module: pl.LightningModule) -> None:
         """Inherited, see superclass."""
