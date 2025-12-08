@@ -177,7 +177,7 @@ class TransfuserAgent(AbstractAgent):
         scheduler = WarmupCosLR(
             optimizer=optimizer,
             lr=self._lr,
-            min_lr=1e-6,
+            min_lr=min_lr,
             epochs=self._training_epochs,
             warmup_epochs=3,
         )
