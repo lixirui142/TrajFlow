@@ -90,7 +90,7 @@ class TransfuserConfig:
     reward_pack_path = "/mnt/pfs-am/e2e-data/lixirui/navsim_workplace/dataset/traj_pdm_v2/ori/navtrain_8192_density.pkl"
     reward_injection = "concat"
     reward_encoder = "v2"
-    min_lr = 1e-4
+    # min_lr = 1e-4
 
     # detection
     num_bounding_boxes: int = 30
