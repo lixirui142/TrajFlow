@@ -17,8 +17,8 @@ export TRAIN_CONFIG=default_training_bs16_ep100
 CUDA_VISIBLE_DEVICES=4,5,6,7 bash scripts/training/run_single_train.sh "reward_dp_agent_v5"
 export TRAIN_CONFIG=default_training_2lidar_bs16_ep100
 CUDA_VISIBLE_DEVICES=4,5,6,7 bash scripts/training/run_single_train.sh "reward_dp_agent_v4"
-export TRAIN_CONFIG=default_training_bs16_ep100
-CUDA_VISIBLE_DEVICES=4,5,6,7 bash scripts/training/run_single_train.sh "reward_dp_agent_v3_ep_0_0_fix2"
+# export TRAIN_CONFIG=default_training_bs16_ep100
+# CUDA_VISIBLE_DEVICES=4,5,6,7 bash scripts/training/run_single_train.sh "reward_dp_agent_v3_ep_0_0_fix2"
 # bash scripts/training/run_cur_exp_fix_best_traj_sample5.sh
 # bash scripts/training/reward_dp_agent_v3_ep_fix_best_minlr1e-4.sh
 
