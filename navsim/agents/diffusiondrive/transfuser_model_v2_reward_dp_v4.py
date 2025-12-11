@@ -503,13 +503,16 @@ class CustomTransformerDecoderLayer(nn.Module):
                 batch_first=True,
             )
 
-
-        self.cross_agent_attention = nn.MultiheadAttention(
-            config.tf_d_model,
-            config.tf_num_head,
-            dropout=config.tf_dropout,
-            batch_first=True,
-        )
+        self.with_agent = config.with_agent
+        if self.with_agent:
+            self.cross_agent_attention = nn.MultiheadAttention(
+                config.tf_d_model,
+                config.tf_num_head,
+                dropout=config.tf_dropout,
+                batch_first=True,
+            )
+            self.norm3 = AdaLayerNormContinuous(config.tf_d_model, ada_dim)
+        
         self.ffn = nn.Sequential(
             GEGLU(config.tf_d_model, config.tf_d_ffn),
             nn.Linear(config.tf_d_ffn, config.tf_d_model),
@@ -517,7 +520,7 @@ class CustomTransformerDecoderLayer(nn.Module):
         ada_dim = config.tf_d_model if ada_dim is None else ada_dim
         self.norm1 = AdaLayerNormContinuous(config.tf_d_model, ada_dim)
         self.norm2 = AdaLayerNormContinuous(config.tf_d_model, ada_dim)
-        self.norm3 = AdaLayerNormContinuous(config.tf_d_model, ada_dim)
+
         self.norm4 = nn.LayerNorm(config.tf_d_model)
 
 
@@ -536,9 +539,9 @@ class CustomTransformerDecoderLayer(nn.Module):
             traj_feature = traj_feature + self.cross_bev_attention(traj_feature,noisy_traj_points,bev_feature,bev_spatial_shape)
         else:
             traj_feature = traj_feature + self.cross_bev_attention(traj_feature, bev_feature, bev_feature)[0]
-        
-        traj_feature = self.norm3(traj_feature, time_embed)
-        traj_feature = traj_feature + self.cross_agent_attention(traj_feature, agents_feature, agents_feature)[0]
+        if self.with_agent:
+            traj_feature = self.norm3(traj_feature, time_embed)
+            traj_feature = traj_feature + self.cross_agent_attention(traj_feature, agents_feature, agents_feature)[0]
         
         traj_feature = self.norm4(traj_feature)
         traj_feature = traj_feature + self.ffn(traj_feature)
@@ -1041,7 +1044,7 @@ class TrajectoryHead(nn.Module):
             ts = (1 - (k / 1000))
             if cfg:
                 img = torch.cat([img, img], dim = 0)
-            x_pred = self.diff_decoder(img, keyval, agents_query, ts, reward_cond_emb)
+            s_pred, x_pred = self.diff_decoder(img, keyval, agents_query, ts, reward_cond_emb)
             # x_start = self.norm_odo(x_start)
             # Issue: https://github.com/hustvl/DiffusionDrive/issues/43
 

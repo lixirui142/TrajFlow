@@ -93,6 +93,7 @@ class TransfuserConfig:
     cross_bev_attention_type = "kv"
     status_len = 44 # 11 * 4 frames
     lidar_seq_len = 4
+    with_agent = True
 
     # seq_len: 2
     # min_lr = 1e-4

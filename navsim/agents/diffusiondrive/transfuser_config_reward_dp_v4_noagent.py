@@ -85,7 +85,7 @@ class TransfuserConfig:
     #my
     inference_num_timesteps = 20
     transformer_n_layers = 4
-    num_traj_sample = 10
+    num_traj_sample = 20
     traj_list_path = "/mnt/pfs-am/e2e-data/lixirui/navsim_workplace/gtrs/traj_final/8192.npy"
     reward_pack_path = "/mnt/pfs-am/e2e-data/lixirui/navsim_workplace/dataset/traj_pdm_v2/ori/navtrain_8192_density.pkl"
     reward_injection = "concat"
@@ -93,6 +93,7 @@ class TransfuserConfig:
     cross_bev_attention_type = "kv"
     status_len = 44 # 11 * 4 frames
     lidar_seq_len = 4
+    with_agent = False
 
     # seq_len: 2
     # min_lr = 1e-4

@@ -2,7 +2,7 @@ _target_: navsim.agents.diffusiondrive.transfuser_agent_reward_dp_v4.TransfuserA
 _convert_: 'all'
 
 config:
-  _target_: navsim.agents.diffusiondrive.transfuser_config_reward_dp_v4_abl.TransfuserConfig
+  _target_: navsim.agents.diffusiondrive.transfuser_config_reward_dp_v4_noagent.TransfuserConfig
   _convert_: 'all'
 
   trajectory_sampling:
