@@ -32,11 +32,10 @@ class TransfuserConfig:
     lidar_max_y: float = 32
 
     lidar_split_height: float = 0.2
-    use_ground_plane: bool = False
+    use_ground_plane: bool = True
 
     # new
-    lidar_seq_len: int = 1
-    # seq_len: 2
+
 
     camera_width: int = 1024
     camera_height: int = 256
@@ -91,6 +90,11 @@ class TransfuserConfig:
     reward_pack_path = "/mnt/pfs-am/e2e-data/lixirui/navsim_workplace/dataset/traj_pdm_v2/ori/navtrain_8192_density.pkl"
     reward_injection = "concat"
     reward_encoder = "v2"
+    cross_bev_attention_type = "kv"
+    status_len = 44 # 11 * 4 frames
+    lidar_seq_len = 4
+
+    # seq_len: 2
     # min_lr = 1e-4
 
     # detection

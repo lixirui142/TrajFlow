@@ -20,6 +20,9 @@ from navsim.common.dataclasses import AgentInput, Scene, Annotations
 from navsim.common.enums import BoundingBoxIndex, LidarIndex
 from navsim.planning.scenario_builder.navsim_scenario_utils import tracked_object_types
 from navsim.planning.training.abstract_feature_target_builder import AbstractFeatureBuilder, AbstractTargetBuilder
+import matplotlib.pyplot as plt
+import numpy as np
+
 
 
 class TransfuserFeatureBuilder(AbstractFeatureBuilder):
@@ -35,6 +38,16 @@ class TransfuserFeatureBuilder(AbstractFeatureBuilder):
     def get_unique_name(self) -> str:
         """Inherited, see superclass."""
         return "transfuser_feature"
+    
+    def get_single_status_feature(self, ego_status):
+        return torch.concatenate(
+            [   
+                torch.tensor(ego_status.ego_pose, dtype=torch.float32),
+                torch.tensor(ego_status.driving_command, dtype=torch.float32),
+                torch.tensor(ego_status.ego_velocity, dtype=torch.float32),
+                torch.tensor(ego_status.ego_acceleration, dtype=torch.float32),
+            ],
+        )
 
     def compute_features(self, agent_input: AgentInput) -> Dict[str, torch.Tensor]:
         """Inherited, see superclass."""
@@ -42,13 +55,8 @@ class TransfuserFeatureBuilder(AbstractFeatureBuilder):
 
         features["camera_feature"] = self._get_camera_feature(agent_input)
         features["lidar_feature"] = self._get_lidar_feature(agent_input)
-        features["status_feature"] = torch.concatenate(
-            [
-                torch.tensor(agent_input.ego_statuses[-1].driving_command, dtype=torch.float32),
-                torch.tensor(agent_input.ego_statuses[-1].ego_velocity, dtype=torch.float32),
-                torch.tensor(agent_input.ego_statuses[-1].ego_acceleration, dtype=torch.float32),
-            ],
-        )
+        status_features = [self.get_single_status_feature(ego_status) for ego_status in agent_input.ego_statuses]
+        features["status_feature"] = torch.concatenate(status_features)
 
         return features
 
@@ -182,22 +190,9 @@ class TransfuserFeatureBuilder(AbstractFeatureBuilder):
                 
                 merged_points.append(transformed_xyz)
         
-        # 3. 将所有点拼接成一个大数组
-        final_point_cloud = np.concatenate(merged_points, axis=0)
-        
-        return final_point_cloud
-
-    def _get_lidar_feature(self, agent_input: AgentInput) -> torch.Tensor:
-        """
-        Compute LiDAR feature as 2D histogram, according to Transfuser
-        :param agent_input: input dataclass
-        :return: LiDAR histogram as torch tensors
-        """
-
-        # only consider (x,y,z) & swap axes for (N,3) numpy array
-        lidar_pc = self.align_lidar_points(agent_input)
-        
-
+        return merged_points
+    
+    def compute_single_lidar_pc_feature(self, lidar_pc):
         # NOTE: Code from
         # https://github.com/autonomousvision/carla_garage/blob/main/team_code/data.py#L873
         def splat_points(point_cloud):
@@ -228,8 +223,68 @@ class TransfuserFeatureBuilder(AbstractFeatureBuilder):
         else:
             features = np.stack([above_features], axis=-1)
         features = np.transpose(features, (2, 0, 1)).astype(np.float32)
-
         return torch.tensor(features)
+
+    def _get_lidar_feature(self, agent_input: AgentInput, debug = True) -> torch.Tensor:
+        """
+        Compute LiDAR feature as 2D histogram, according to Transfuser
+        :param agent_input: input dataclass
+        :return: LiDAR histogram as torch tensors
+        """
+
+        # only consider (x,y,z) & swap axes for (N,3) numpy array
+        lidar_pc_merged = self.align_lidar_points(agent_input)
+
+        # if debug == True:
+        #     self.frame_idx = self.frame_idx + 1 if hasattr(self,"frame_idx") else 0
+        #     self.save_agent_input(agent_input, self.frame_idx)
+
+        # if debug_viz:
+            # 调用 Matplotlib 版本
+            # self.frame_idx = self.frame_idx + 1 if hasattr(self,"frame_idx") else 0
+            # self.visualize_aligned_bev_save(lidar_pc_merged, self.frame_idx)
+
+        features = []
+        for lidar_pc in lidar_pc_merged:
+            features.append(self.compute_single_lidar_pc_feature(lidar_pc))
+        
+        return torch.cat(features, dim = 0)
+    
+    def visualize_aligned_bev_save(self, aligned_points_list, frame_idx, save_dir="debug_viz"):
+        import os
+        os.makedirs(save_dir, exist_ok=True)
+        
+        plt.figure(figsize=(10, 10))
+        
+        # ... (这里放之前的绘图逻辑: scatter 等) ...
+        current_idx = len(aligned_points_list) - 1
+        for i, points in enumerate(aligned_points_list):
+            if points is None or len(points) == 0: continue
+            skip = 5
+            pts = points[::skip]
+            if i == current_idx:
+                plt.scatter(pts[:,0], pts[:,1], s=1, c='red', alpha=0.8)
+            else:
+                plt.scatter(pts[:,0], pts[:,1], s=0.5, c='blue', alpha=0.3)
+
+        plt.axis('equal')
+        plt.grid(True)
+        
+        # === 关键修改 ===
+        # 不要用 plt.show()
+        save_path = os.path.join(save_dir, f"frame_{frame_idx:06d}.png")
+        plt.savefig(save_path)
+        print(f"Saved visualization to {save_path}")
+        
+        # === 必须关闭，否则循环多次后内存会爆 ===
+        plt.close()
+
+    def save_agent_input(self, agent_input, frame_idx, save_dir="debug_save"):
+        import os
+        os.makedirs(save_dir, exist_ok=True)
+        save_path = os.path.join(save_dir, f"frame_{frame_idx:06d}.pt")
+        torch.save(agent_input, save_path)
+        print(f"Saved agent input to {save_path}")
 
 
 class TransfuserTargetBuilder(AbstractTargetBuilder):
@@ -276,25 +331,28 @@ class TransfuserTargetBuilder(AbstractTargetBuilder):
         max_agents = self._config.num_bounding_boxes
         agent_states_list: List[npt.NDArray[np.float32]] = []
 
+
         def _xy_in_lidar(x: float, y: float, config: TransfuserConfig) -> bool:
             return (config.lidar_min_x <= x <= config.lidar_max_x) and (config.lidar_min_y <= y <= config.lidar_max_y)
 
-        for box, name in zip(annotations.boxes, annotations.names):
-            box_x, box_y, box_heading, box_length, box_width = (
+        for box, name, vel in zip(annotations.boxes, annotations.names, annotations.velocity_3d):
+            box_x, box_y, box_heading, box_length, box_width, box_vx, box_vy = (
                 box[BoundingBoxIndex.X],
                 box[BoundingBoxIndex.Y],
                 box[BoundingBoxIndex.HEADING],
                 box[BoundingBoxIndex.LENGTH],
                 box[BoundingBoxIndex.WIDTH],
+                vel[0],
+                vel[1]
             )
 
             if name == "vehicle" and _xy_in_lidar(box_x, box_y, self._config):
-                agent_states_list.append(np.array([box_x, box_y, box_heading, box_length, box_width], dtype=np.float32))
+                agent_states_list.append(np.array([box_x, box_y, box_heading, box_length, box_width, box_vx, box_vy], dtype=np.float32))
 
         agents_states_arr = np.array(agent_states_list)
 
         # filter num_instances nearest
-        agent_states = np.zeros((max_agents, BoundingBox2DIndex.size()), dtype=np.float32)
+        agent_states = np.zeros((max_agents, BoundingBox2DIndex.size() + 2), dtype=np.float32)
         agent_labels = np.zeros(max_agents, dtype=bool)
 
         if len(agents_states_arr) > 0:

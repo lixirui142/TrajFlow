@@ -9,7 +9,7 @@ import pytorch_lightning as pl
 from navsim.agents.abstract_agent import AbstractAgent
 from navsim.agents.diffusiondrive.transfuser_config import TransfuserConfig
 
-from navsim.agents.diffusiondrive.transfuser_model_v2_reward_dp_v3 import V2TransfuserModel as TransfuserModel
+from navsim.agents.diffusiondrive.transfuser_model_v2_reward_dp_v4 import V2TransfuserModel as TransfuserModel
 
 from navsim.agents.diffusiondrive.transfuser_callback import TransfuserCallback 
 from navsim.agents.diffusiondrive.transfuser_loss import transfuser_loss
@@ -106,7 +106,7 @@ class TransfuserAgent(AbstractAgent):
             cam_r1=[3],
             cam_r2=[3],
             cam_b0=[3],
-            lidar_pc=[2,3],
+            lidar_pc=[0,1,2,3],
         )
 
     def get_target_builders(self) -> List[AbstractTargetBuilder]:
