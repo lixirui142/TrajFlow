@@ -90,7 +90,7 @@ class TransfuserConfig:
     reward_pack_path = "/mnt/pfs-am/e2e-data/lixirui/navsim_workplace/dataset/traj_pdm_v2/ori/navtrain_8192_density.pkl"
     reward_injection = "concat"
     reward_encoder = "v2"
-    cross_bev_attention_type = "kv"
+    cross_bev_attention_type = "bev"
     status_len = 44 # 11 * 4 frames
     lidar_seq_len = 4
     with_agent = True

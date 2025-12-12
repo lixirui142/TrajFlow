@@ -960,11 +960,36 @@ class TrajectoryHead(nn.Module):
         
 
         # ABL: cfg
+        # cfg = True
+        # cfg_scale = 5.0
+        # drop_mask = self.get_partial_max_drop_mask(device, bs)
+        # drop_mask_neg = torch.ones((bs, self.num_rewards), dtype=torch.bool, device=device)
+        # reward_cond_emb_neg = self.reward_cond_encoder(max_rewards, drop_mask_neg)
+
+        # cfg = True
+        # cfg_scale = 5.0
+        # max_rewards["ego_progress"] = torch.ones([bs]).to(device) * 0.8
+        # max_rewards["pdm_score"] = torch.ones([bs]).to(device) * 0.95
+        # drop_mask = torch.zeros((bs, self.num_rewards), dtype=torch.bool, device=device)
+        # drop_mask_neg = torch.ones((bs, self.num_rewards), dtype=torch.bool, device=device)
+        # reward_cond_emb_neg = self.reward_cond_encoder(max_rewards, drop_mask_neg)
+
         cfg = True
         cfg_scale = 5.0
+        max_rewards["pdm_score"] = torch.ones([bs]).to(device) * 0.95
         drop_mask = self.get_partial_max_drop_mask(device, bs)
         drop_mask_neg = torch.ones((bs, self.num_rewards), dtype=torch.bool, device=device)
         reward_cond_emb_neg = self.reward_cond_encoder(max_rewards, drop_mask_neg)
+
+        # cfg = True
+        # cfg_scale = 5.0
+        # max_rewards["ego_progress"] = torch.ones([bs]).to(device) * 0.9
+        # max_rewards["pdm_score"] = torch.ones([bs]).to(device) * 0.95
+        # drop_mask = [False, False, True, True, False, False, True, False, False]
+        # drop_mask = torch.tensor([drop_mask], dtype=torch.bool, device = device).expand(bs, -1)
+        # drop_mask_neg = torch.ones((bs, self.num_rewards), dtype=torch.bool, device=device)
+        # reward_cond_emb_neg = self.reward_cond_encoder(max_rewards, drop_mask_neg)
+
 
         # ABL cfg all max
         # cfg = True

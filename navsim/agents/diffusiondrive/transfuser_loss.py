@@ -31,12 +31,17 @@ def transfuser_loss(
         diffusion_loss = predictions['diffusion_loss']
     else:
         diffusion_loss = 0
+    if 'score_loss' in predictions:
+        score_loss = predictions['score_loss']
+    else:
+        score_loss = 0        
     loss = (
         config.trajectory_weight * trajectory_loss
         + config.diff_loss_weight * diffusion_loss
         + config.agent_class_weight * agent_class_loss
         + config.agent_box_weight * agent_box_loss
         + config.bev_semantic_weight * bev_semantic_loss
+        + config.score_weight * score_loss
     )
     loss_dict = {
         'loss': loss,
@@ -44,7 +49,8 @@ def transfuser_loss(
         'diffusion_loss': diffusion_loss,
         'agent_class_loss': agent_class_loss,
         'agent_box_loss': agent_box_loss,
-        'bev_semantic_loss': bev_semantic_loss
+        'bev_semantic_loss': bev_semantic_loss,
+        'score_loss': score_loss
     }
     if "trajectory_loss_dict" in predictions:
         trajectory_loss_dict = predictions["trajectory_loss_dict"]
