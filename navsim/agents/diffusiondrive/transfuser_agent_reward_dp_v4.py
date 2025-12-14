@@ -183,10 +183,11 @@ class TransfuserAgent(AbstractAgent):
                 optimizer.add_param_group({'params': pg, **cfg})
         
         # scheduler = build_from_configs(optim.lr_scheduler, scheduler_cfg, optimizer=optimizer)
+        min_lr = self._config.min_lr if hasattr(self._config, "min_lr") else 1e-6
         scheduler = WarmupCosLR(
             optimizer=optimizer,
             lr=self._lr,
-            min_lr=1e-6,
+            min_lr=min_lr,
             epochs=self._training_epochs,
             warmup_epochs=3,
         )

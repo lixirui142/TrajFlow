@@ -13,7 +13,7 @@ from navsim.agents.diffusiondrive.transfuser_model_v2_reward_dp_v5 import V2Tran
 
 from navsim.agents.diffusiondrive.transfuser_callback import TransfuserCallback 
 from navsim.agents.diffusiondrive.transfuser_loss import transfuser_loss
-from navsim.agents.diffusiondrive.transfuser_features import TransfuserFeatureBuilder, TransfuserTargetBuilder
+from navsim.agents.diffusiondrive.transfuser_features_v4 import TransfuserFeatureBuilder, TransfuserTargetBuilder
 from navsim.common.dataclasses import SensorConfig
 from navsim.planning.training.abstract_feature_target_builder import AbstractFeatureBuilder, AbstractTargetBuilder
 from navsim.agents.diffusiondrive.modules.scheduler import WarmupCosLR
@@ -92,9 +92,22 @@ class TransfuserAgent(AbstractAgent):
         self.load_state_dict({k.replace("agent.", ""): v for k, v in state_dict.items()})
 
 
+    # def get_sensor_config(self) -> SensorConfig:
+    #     """Inherited, see superclass."""
+    #     return SensorConfig.build_sensors(include=[3], include_lidar = [2,3])
     def get_sensor_config(self) -> SensorConfig:
         """Inherited, see superclass."""
-        return SensorConfig.build_all_sensors(include=[3])
+        return SensorConfig(
+            cam_f0=[3],
+            cam_l0=[3],
+            cam_l1=[3],
+            cam_l2=[3],
+            cam_r0=[3],
+            cam_r1=[3],
+            cam_r2=[3],
+            cam_b0=[3],
+            lidar_pc=[0,1,2,3],
+        )
 
     def get_target_builders(self) -> List[AbstractTargetBuilder]:
         """Inherited, see superclass."""
@@ -107,8 +120,6 @@ class TransfuserAgent(AbstractAgent):
     def forward(self, features: Dict[str, torch.Tensor], targets: Dict[str, torch.Tensor]=None) -> Dict[str, torch.Tensor]:
         """Inherited, see superclass."""
         return self._transfuser_model(features,targets=targets)
-
-
         
     def compute_loss(
         self,
@@ -173,7 +184,6 @@ class TransfuserAgent(AbstractAgent):
         
         # scheduler = build_from_configs(optim.lr_scheduler, scheduler_cfg, optimizer=optimizer)
         min_lr = self._config.min_lr if hasattr(self._config, "min_lr") else 1e-6
-
         scheduler = WarmupCosLR(
             optimizer=optimizer,
             lr=self._lr,
