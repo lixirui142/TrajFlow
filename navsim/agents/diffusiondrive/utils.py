@@ -406,7 +406,7 @@ class RewardEncoderV3(nn.Module):
         return output
     
 class RewardEncoderV4(nn.Module):
-    def __init__(self, embed_dim=256, condition_dim=64, merge_tokens=False, noisy_score = False, noise_scale = 0.02):
+    def __init__(self, embed_dim=256, condition_dim=64, merge_tokens=False, return_both = False, noisy_score = False, noise_scale = 0.02, ego_progress_key = "safe_ego_progress_normed", pdm_score_key="pdm_score"):
         """
         Args:
             embed_dim: merge模式下，最终输出的单一向量维度
@@ -429,12 +429,13 @@ class RewardEncoderV4(nn.Module):
             ('drivable_area_compliance', 'discrete', 2),     # 1: DAC {0, 1}
             ('driving_direction_compliance', 'discrete', 3), # 2: DDC {0, 0.5, 1}
             ('traffic_light_compliance', 'discrete', 2),     # 3: TLC {0, 1}
-            ('safe_ego_progress_normed', 'continuous', 1),               # 4: EP [0, 1]
+            (ego_progress_key, 'continuous', 1),               # 4: EP [0, 1]
             ('time_to_collision_within_bound', 'discrete', 2),# 5: TTC {0, 1}
             ('lane_keeping', 'discrete', 2),                 # 6: LK {0, 1}
             ('history_comfort', 'discrete', 2),              # 7: HC {0, 1}
-            ('pdm_score', 'continuous', 1)                   # 8: PDM [0, 1]
+            (pdm_score_key, 'continuous', 1)                   # 8: PDM [0, 1]
         ]
+        self.pdm_score_key = pdm_score_key
         self.reward_keys = [v[0] for v in self.reward_specs]
         self.num_rewards = len(self.reward_specs)
 
@@ -470,19 +471,20 @@ class RewardEncoderV4(nn.Module):
         
         self.noisy_score = noisy_score
         self.noise_scale = noise_scale
+        self.return_both = return_both
 
     def _map_ternary_to_index(self, x):
         """辅助函数：将 {0, 0.5, 1} 映射为 indices {0, 1, 2}"""
         return (x * 2).long().clamp(0, 2)
 
-    def forward(self, rewards_dict, drop_mask=None):
+    def forward(self, rewards_dict, drop_mask=None, eval = False):
         """
         rewards_dict: 包含数据的字典，Key 必须与 self.reward_specs 中的 name 对应
         drop_mask: [B, 9] Boolean Tensor. True 代表丢弃 (使用 Null)。
         """
         # 随便取一个 tensor 获取 batch 信息
-        batch_size = rewards_dict['pdm_score'].shape[0]
-        device = rewards_dict['pdm_score'].device
+        batch_size = rewards_dict[self.pdm_score_key].shape[0]
+        device = rewards_dict[self.pdm_score_key].device
         
         if drop_mask is None:
             drop_mask = torch.zeros((batch_size, self.num_rewards), dtype=torch.bool, device=device)
@@ -509,7 +511,7 @@ class RewardEncoderV4(nn.Module):
                 feat = encoder(indices)
                 
             elif r_type == 'continuous':
-                if self.noisy_score:
+                if self.noisy_score and not eval:
                     data = data + torch.randn_like(data) * self.noise_scale
                 # [B] -> [B, 1] -> Linear -> [B, dim]
                 feat = encoder(data.view(-1, 1))
@@ -535,7 +537,187 @@ class RewardEncoderV4(nn.Module):
             # 模式 A: 融合为一个 Global Vector
             # [B, 9, dim] -> [B, 9*dim]
             flattened_features = dropd_features.reshape(batch_size, -1)
-            output = self.output_mlp(flattened_features)
+            if self.return_both:
+                output = self.output_mlp(flattened_features), dropd_features
+            else:
+                output = self.output_mlp(flattened_features)
+        else:
+            # 模式 B: 输出独立的 Tokens 序列
+            # [B, 9, dim]
+            output = dropd_features
+            
+        return output
+
+class RewardEncoderV5(nn.Module):
+    def __init__(self, embed_dim=256, condition_dim=64, 
+                 merge_tokens=False, return_both = False, 
+                 noisy_score = False, noise_scale = 0.02, 
+                 ego_progress_key = "safe_ego_progress_normed", 
+                 pdm_score_key = "pdm_score",
+                 score_bins = 1,
+                 hard_disc_margin = None,
+                 reward_keys = None,
+                 value_disc = False):
+        """
+        Args:
+            embed_dim: merge模式下，最终输出的单一向量维度
+            condition_dim: 每个独立 Metric 的 Embedding 维度 (也是如果不merge时的输出维度)
+            merge_tokens: Bool. 
+                          True -> 输出 [B, embed_dim] (融合为一个向量)
+                          False -> 输出 [B, 9, condition_dim] (保持序列独立)
+        """
+        super().__init__()
+        
+        self.condition_dim = condition_dim
+        self.merge_tokens = merge_tokens
+
+        pdm_score_type = "continuous" if score_bins == 1 else "discrete"
+        if hard_disc_margin is not None:
+            pdm_score_type = "discrete_max"
+            self.hard_disc_margin = hard_disc_margin
+        if value_disc:
+            pdm_score_type = "discrete_value"            
+        
+        # 定义 Reward 的配置
+        # 格式: (Name, Type, Param)
+        # Type 'discrete': Param = num_embeddings (2 or 3)
+        # Type 'continuous': Param = 1 (input dimension)
+        self.reward_specs = [
+            ('no_at_fault_collisions', 'discrete', 3),       # 0: NC {0, 0.5, 1}
+            ('drivable_area_compliance', 'discrete', 2),     # 1: DAC {0, 1}
+            ('driving_direction_compliance', 'discrete', 3), # 2: DDC {0, 0.5, 1}
+            ('traffic_light_compliance', 'discrete', 2),     # 3: TLC {0, 1}
+            (ego_progress_key, 'continuous', 1),               # 4: EP [0, 1]
+            ('time_to_collision_within_bound', 'discrete', 2),# 5: TTC {0, 1}
+            ('lane_keeping', 'discrete', 2),                 # 6: LK {0, 1}
+            ('history_comfort', 'discrete', 2),              # 7: HC {0, 1}
+            (pdm_score_key, pdm_score_type, score_bins)                   # 8: PDM [0, 1]
+        ]
+        if reward_keys is not None:
+            self.reward_specs = [rw for rw in self.reward_specs if rw[0] in reward_keys]
+        
+
+        self.pdm_score_key = pdm_score_key
+        self.reward_keys = [v[0] for v in self.reward_specs]
+        self.num_rewards = len(self.reward_specs)
+
+        # --- 1. 构建独立的 Embedders ---
+        # 使用 ModuleDict，根据名字索引，互不干扰
+        self.embedders = nn.ModuleDict()
+        
+        for name, r_type, param in self.reward_specs:
+            if 'discrete' in r_type:
+                # 离散变量: 独立的 Embedding 表
+                self.embedders[name] = nn.Embedding(param, condition_dim)
+            elif r_type == 'continuous':
+                # 连续变量: 线性层充当 Soft Embedding
+                # y = xW + b. 
+                # x=0 -> 输出 b (Embedding A)
+                # x=1 -> 输出 W+b (Embedding B)
+                # 相当于在 A 和 B 之间插值
+                self.embedders[name] = nn.Linear(1, condition_dim)
+
+        # --- 2. 独立的 Null Embeddings ---
+        # 为每一个 metric 定义一个独立的、可学习的 Null 向量
+        self.null_embeddings = nn.Parameter(torch.randn(self.num_rewards, condition_dim) * 0.02)
+
+        # --- 3. 融合层 (仅在 merge_tokens=True 时使用) ---
+        if self.merge_tokens:
+            total_concat_dim = condition_dim * self.num_rewards
+            self.output_mlp = nn.Sequential(
+                nn.Linear(total_concat_dim, total_concat_dim),
+                nn.SiLU(),
+                nn.Linear(total_concat_dim, embed_dim),
+                nn.LayerNorm(embed_dim)
+            )
+        
+        self.noisy_score = noisy_score
+        self.noise_scale = noise_scale
+        self.return_both = return_both
+
+    def _map_ternary_to_index(self, x):
+        """辅助函数：将 {0, 0.5, 1} 映射为 indices {0, 1, 2}"""
+        return (x * 2).long().clamp(0, 2)
+
+    def forward(self, rewards_dict, drop_mask=None, eval = False):
+        """
+        rewards_dict: 包含数据的字典，Key 必须与 self.reward_specs 中的 name 对应
+        drop_mask: [B, 9] Boolean Tensor. True 代表丢弃 (使用 Null)。
+        """
+        # 随便取一个 tensor 获取 batch 信息
+        batch_size = rewards_dict[self.pdm_score_key].shape[0]
+        device = rewards_dict[self.pdm_score_key].device
+        
+        if drop_mask is None:
+            drop_mask = torch.zeros((batch_size, self.num_rewards), dtype=torch.bool, device=device)
+        else:
+            drop_mask = drop_mask.bool().to(device)
+
+        # --- 1. 遍历 Specs 处理每个 Reward ---
+        embs_list = []
+        
+        for i, (name, r_type, n_bins) in enumerate(self.reward_specs):
+            data = rewards_dict[name]
+            encoder = self.embedders[name]
+            
+            if r_type == 'discrete':
+                # 处理 Ternary / Binary
+                # 只要 num_embeddings=3 就是 Ternary，否则 Binary
+                # 这种判断方式依赖于配置的正确性
+                if encoder.num_embeddings == 3:
+                    indices = self._map_ternary_to_index(data)
+                else:
+                    indices = data.long()
+                
+                # [B, dim]
+                feat = encoder(indices)
+                
+            elif r_type == 'continuous':
+                if self.noisy_score and not eval:
+                    data = data + torch.randn_like(data) * self.noise_scale
+                # [B] -> [B, 1] -> Linear -> [B, dim]
+                feat = encoder(data.view(-1, 1))
+            elif r_type == 'discrete_max':
+                if not eval:
+                    score_margin = rewards_dict["max_score"] - self.hard_disc_margin
+                    if self.noisy_score:
+                        data = data + torch.randn_like(data) * self.noise_scale
+                    data = data >= score_margin
+                indices = data.long()
+                feat = encoder(indices)
+            elif r_type == 'discrete_value':
+                if self.noisy_score and not eval:
+                    data = data + torch.randn_like(data) * self.noise_scale
+                indices = (data * n_bins).long()
+                indices = torch.clip(indices, max = n_bins - 1, min = 0)
+                feat = encoder(indices)
+                
+            
+            embs_list.append(feat)
+
+        # --- 2. 堆叠 (Stack) ---
+        # Shape: [B, 9, dim]
+        stack_features = torch.stack(embs_list, dim=1)
+
+        # --- 3. Mask 替换 (Vectorized) ---
+        # 扩展 Null Embeddings: [9, dim] -> [B, 9, dim]
+        null_features = self.null_embeddings.unsqueeze(0).expand(batch_size, -1, -1)
+        
+        # 扩展 Mask: [B, 9] -> [B, 9, 1] -> [B, 9, dim]
+        mask_expanded = drop_mask.unsqueeze(-1).expand(-1, -1, self.condition_dim)
+        
+        # Apply Mask: True -> Null, False -> Real
+        dropd_features = torch.where(mask_expanded, null_features, stack_features)
+
+        # --- 4. 输出分歧 ---
+        if self.merge_tokens:
+            # 模式 A: 融合为一个 Global Vector
+            # [B, 9, dim] -> [B, 9*dim]
+            flattened_features = dropd_features.reshape(batch_size, -1)
+            if self.return_both:
+                output = self.output_mlp(flattened_features), dropd_features
+            else:
+                output = self.output_mlp(flattened_features)
         else:
             # 模式 B: 输出独立的 Tokens 序列
             # [B, 9, dim]

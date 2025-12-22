@@ -1,0 +1,2 @@
+export TRAIN_CONFIG=default_training_4lidar_gv_bs16_ep200
+bash scripts/training/run_single_train.sh "reward_dp_agent_v6"

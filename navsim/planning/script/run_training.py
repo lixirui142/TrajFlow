@@ -13,7 +13,7 @@ from navsim.common.dataclasses import SceneFilter
 from navsim.common.dataloader import SceneLoader
 from navsim.planning.training.dataset import CacheOnlyDataset, Dataset
 from navsim.planning.training.agent_lightning_module import AgentLightningModule
-from navsim.agents.dp.dp_agent import DPAgent
+
 
 import os
 

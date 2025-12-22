@@ -27,34 +27,34 @@ def transfuser_loss(
     bev_semantic_loss = F.cross_entropy(
         predictions["bev_semantic_map"], targets["bev_semantic_map"].long()
     )
-    if 'diffusion_loss' in predictions:
-        diffusion_loss = predictions['diffusion_loss']
-    else:
-        diffusion_loss = 0
-    if 'score_loss' in predictions:
-        score_loss = predictions['score_loss']
-    else:
-        score_loss = 0        
+    # if 'diffusion_loss' in predictions:
+    #     diffusion_loss = predictions['diffusion_loss']
+    # else:
     loss = (
         config.trajectory_weight * trajectory_loss
-        + config.diff_loss_weight * diffusion_loss
         + config.agent_class_weight * agent_class_loss
         + config.agent_box_weight * agent_box_loss
         + config.bev_semantic_weight * bev_semantic_loss
-        + config.score_weight * score_loss
     )
     loss_dict = {
-        'loss': loss,
         'trajectory_loss': trajectory_loss,
-        'diffusion_loss': diffusion_loss,
         'agent_class_loss': agent_class_loss,
         'agent_box_loss': agent_box_loss,
         'bev_semantic_loss': bev_semantic_loss,
-        'score_loss': score_loss
     }
-    if "trajectory_loss_dict" in predictions:
-        trajectory_loss_dict = predictions["trajectory_loss_dict"]
-        loss_dict.update(trajectory_loss_dict)
+    if 'score_loss' in predictions:
+        score_loss = predictions['score_loss']
+        loss = loss + config.score_weight * score_loss
+        loss_dict["score_loss"] = score_loss
+    if "transfuser_trajectory" in predictions:
+        transfuser_trajectory_loss = F.l1_loss(predictions["transfuser_trajectory"], targets["trajectory"])
+        loss = loss + config.transfuser_trajectory_weight * transfuser_trajectory_loss
+        loss_dict["transfuser_trajectory_loss"] = transfuser_trajectory_loss
+    
+    loss_dict["loss"] = loss
+    # if "trajectory_loss_dict" in predictions:
+    #     trajectory_loss_dict = predictions["trajectory_loss_dict"]
+    #     loss_dict.update(trajectory_loss_dict)
     # import ipdb; ipdb.set_trace()
     return loss_dict
 
