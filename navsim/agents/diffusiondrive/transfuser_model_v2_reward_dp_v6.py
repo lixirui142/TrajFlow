@@ -5,6 +5,8 @@ import numpy as np
 import torch
 import torch.nn as nn
 import copy
+
+from tqdm import tqdm
 from navsim.agents.diffusiondrive.transfuser_config import TransfuserConfig
 from navsim.agents.diffusiondrive.transfuser_backbone import TransfuserBackbone
 from navsim.agents.diffusiondrive.transfuser_features import BoundingBox2DIndex
@@ -18,7 +20,7 @@ from torch.nn import TransformerDecoder,TransformerDecoderLayer
 from typing import Any, List, Dict, Optional, Union
 from torch.utils.data import default_collate
 from scipy.stats import gaussian_kde
-from navsim.agents.diffusiondrive.utils import RewardConditionEncoder, REWARD_KEYS, RewardEncoderV2, RewardEncoderV3, RewardEncoderV4, RewardEncoderV5
+from navsim.agents.diffusiondrive.utils import RewardConditionEncoder, REWARD_KEYS, RewardEncoderV2, RewardEncoderV3, RewardEncoderV4, RewardEncoderV5, RewardEncoderV6, RewardEncoderV7
 from navsim.agents.transfuser.transfuser_model import TrajectoryHead as TransfuserTrajectoryHead
 
 import os
@@ -100,15 +102,17 @@ class V2TransfuserModel(nn.Module):
             d_model=config.tf_d_model,
         )
 
-        self._trajectory_head = TrajectoryHead(
-            num_poses=config.trajectory_sampling.num_poses,
-            d_ffn=config.tf_d_ffn,
-            d_model=config.tf_d_model,
-            n_layers=config.transformer_n_layers,
-            config=config,
-            reward_encoder=config.reward_encoder,
-            reward_injection=config.reward_injection
-        )
+        self.without_dp_head = config.without_dp_head if hasattr(config, "without_dp_head") else False
+        if not self.without_dp_head:
+            self._trajectory_head = TrajectoryHead(
+                num_poses=config.trajectory_sampling.num_poses,
+                d_ffn=config.tf_d_ffn,
+                d_model=config.tf_d_model,
+                n_layers=config.transformer_n_layers,
+                config=config,
+                reward_encoder=config.reward_encoder,
+                reward_injection=config.reward_injection
+            )
 
         self.cross_bev_attention_type = self._config.cross_bev_attention_type
 
@@ -156,6 +160,14 @@ class V2TransfuserModel(nn.Module):
         transfuser_trajectory = self._transfuser_trajectory_head(trajectory_query)["trajectory"]
         output["transfuser_trajectory"] = transfuser_trajectory
 
+
+        agents = self._agent_head(agents_query)
+        output.update(agents)
+
+        if self.without_dp_head:
+            output.update({"trajectory": transfuser_trajectory,"trajectory_loss":0})
+            return output
+
         if self.cross_bev_attention_type == "keyval":
             trajectory = self._trajectory_head(query_out, keyval, targets=targets, token = tokens, anchor_trajectory = transfuser_trajectory)
         else:
@@ -171,9 +183,6 @@ class V2TransfuserModel(nn.Module):
 
             trajectory = self._trajectory_head(query_out, cross_bev_feature, targets=targets, token = tokens, bev_spatial_shape=bev_spatial_shape, anchor_trajectory = transfuser_trajectory)
         output.update(trajectory)
-
-        agents = self._agent_head(agents_query)
-        output.update(agents)
 
 
         return output
@@ -753,22 +762,30 @@ class TrajectoryHead(nn.Module):
             ada_dim = ada_dim
         )
         
-        merge_tokens = ("adaln" in reward_injection)
-        encoder_kwargs = dict()
+        encoder_kwargs = {
+            "merge_tokens": ("adaln" in reward_injection),
+            "condition_dim": d_model
+        }
+        if hasattr(config, "encoder_config"):
+            encoder_kwargs.update(config.encoder_config)
+        # encoder_kwargs = config.encoder_config if hasattr(config, "encoder_config") else dict()
         if reward_encoder == "v2":
-            self.reward_cond_encoder = RewardEncoderV2(condition_dim=d_model,merge_tokens=merge_tokens)
+            self.reward_cond_encoder = RewardEncoderV2(**encoder_kwargs)
         elif reward_encoder == "v3":
-            self.reward_cond_encoder = RewardEncoderV3(condition_dim=d_model,merge_tokens=merge_tokens)
+            self.reward_cond_encoder = RewardEncoderV3(**encoder_kwargs)
         elif reward_encoder == "v4":
-            encoder_kwargs = config.encoder_config if hasattr(config, "encoder_config") else dict()
-            self.reward_cond_encoder = RewardEncoderV4(condition_dim=d_model,merge_tokens=merge_tokens, **encoder_kwargs)
-        elif reward_encoder == "v5":    
-            encoder_kwargs = config.encoder_config if hasattr(config, "encoder_config") else dict()
-            self.reward_cond_encoder = RewardEncoderV5(condition_dim=d_model,merge_tokens=merge_tokens, **encoder_kwargs)
+            self.reward_cond_encoder = RewardEncoderV4(**encoder_kwargs)
+        elif reward_encoder == "v5":
+            self.reward_cond_encoder = RewardEncoderV5(**encoder_kwargs)
+        elif reward_encoder == "v6":
+            self.reward_cond_encoder = RewardEncoderV6(**encoder_kwargs)
+        elif reward_encoder == "v7":
+            self.reward_cond_encoder = RewardEncoderV7(**encoder_kwargs)
         self.num_rewards = self.reward_cond_encoder.num_rewards
         # if "score_bins" in encoder_kwargs and encoder_kwargs["score_bins"] > 1:
         self.inference_pdm_score = config.inference_pdm_score if hasattr(config, "inference_pdm_score") else 0.95
         self.pdm_score_key = encoder_kwargs["pdm_score_key"] if "pdm_score_key" in encoder_kwargs else "pdm_score"
+        self.ego_progress_key = encoder_kwargs["ego_progress_key"] if "ego_progress_key" in encoder_kwargs else "ego_progress"
         print("Inference", self.pdm_score_key, "set to", self.inference_pdm_score)
         
         # self.reward_encoder = reward_encoder
@@ -797,12 +814,16 @@ class TrajectoryHead(nn.Module):
 
         self.traj_weight_key = config.traj_weight_key if hasattr(config, "traj_weight_key") else "prob_density"
         self.density_weight = self.traj_weight_key == "prob_density"
+        self.score_norm = config.score_norm if hasattr(config, "score_norm") else False
+        self.score_above = config.score_above if hasattr(config, "score_above") else None
 
 
     def load_rewards(self):
         reward_pack_path = self.reward_pack_path
         with open(reward_pack_path, "rb") as f:
             self.reward_pack = pickle.load(f)
+        
+        self.reward_pack = self.proc_reward(self.reward_pack)
 
     def norm_odo(self, odo_info_fut):
         # Norm the trajs to [-2,2]
@@ -839,10 +860,23 @@ class TrajectoryHead(nn.Module):
         else:
             return self.forward_test(agents_query, keyval, targets = targets, bev_spatial_shape = bev_spatial_shape, anchor_trajectory = anchor_trajectory)
 
+    def proc_reward(self, reward_pack):
+        print("Processing Reward Dict!")
+        for reward_dict in tqdm(reward_pack.values()):
+            score = reward_dict[self.pdm_score_key]
+            if self.score_above is not None:
+                reward_dict["traj_mask"] = reward_dict[self.pdm_score_key] > self.score_above
+            if self.score_norm:
+                reward_dict[self.pdm_score_key] = score / score.max()
+        return reward_pack
+
+            
+
     def traj_sampling(self, traj_list, reward_list):
         sampled_rewards = []
         sampled_trajs = []
         for reward in reward_list:
+
             # if "prob_density" not in reward:
             #     scores = reward["pdm_score"]
             #     jittered_scores = scores + np.random.normal(0, 1e-4, size=len(scores))
@@ -863,8 +897,17 @@ class TrajectoryHead(nn.Module):
                 weights = np.power(inverse_density, self.sampling_alpha)
             else:
                 weights = reward[self.traj_weight_key]
-            weights = weights / np.sum(weights)
+
             
+            if "traj_mask" in reward:
+                traj_mask = torch.from_numpy(reward["traj_mask"]).to(torch.bool)
+                # cur_traj_list = traj_list[traj_mask]
+                weights[~traj_mask] = 0.
+            # else:
+            #     cur_traj_list = traj_list
+
+            weights = weights / np.sum(weights)
+
             # --- 2. 获取采样索引 ---
             resampled_indices = np.random.choice(
                 np.arange(len(weights)), 
@@ -872,19 +915,16 @@ class TrajectoryHead(nn.Module):
                 p=weights
             )
 
-            if "traj_mask" in reward:
-                cur_traj_list = traj_list[torch.from_numpy(reward["traj_mask"])]
-            else:
-                cur_traj_list = traj_list
 
-            sampled_trajs.append(cur_traj_list[torch.from_numpy(resampled_indices)])
+
+            sampled_trajs.append(traj_list[torch.from_numpy(resampled_indices)])
             
             # --- 3. 字典切片 ---
             # 创建一个新的单样本字典，包含所有 key 切片后的数据
             # 这一步替代了你原来的 ret_reward_list[key].append(...)
             single_sampled_dict = {
                 key: value[resampled_indices] 
-                for key, value in reward.items()
+                for key, value in reward.items() if key != "traj_mask"
             }
             
             sampled_rewards.append(single_sampled_dict)
@@ -952,12 +992,21 @@ class TrajectoryHead(nn.Module):
         
         return drop_mask
 
+    # def get_partial_max_drop_mask(self, device, batch_size):
+    #     if self.num_rewards == 5:
+    #         drop_mask = [True, False, True, False, False]
+    #     elif self.num_rewards == 9:
+    #         drop_mask = [False, False, True, True, True, False, True, False, False]
+    #     drop_mask = torch.tensor([drop_mask], dtype=torch.bool, device = device).expand(batch_size, -1)
+    #     return drop_mask
     def get_partial_max_drop_mask(self, device, batch_size):
-        if self.num_rewards == 5:
-            drop_mask = [True, False, True, False, False]
-        elif self.num_rewards == 9:
-            drop_mask = [False, False, True, True, True, False, True, False, False]
-        drop_mask = torch.tensor([drop_mask], dtype=torch.bool, device = device).expand(batch_size, -1)
+        reward_to_drop = ['driving_direction_compliance',  'traffic_light_compliance', self.ego_progress_key, 'lane_keeping']
+        reward_specs = self.reward_cond_encoder.reward_specs
+        drop_mask = torch.zeros([batch_size, self.num_rewards], dtype = torch.bool)
+        for i, (rw, _, _) in enumerate(reward_specs):
+            if rw in reward_to_drop:
+                drop_mask[:, i] = True
+
         return drop_mask
 
     def forward_train(self, agents_query, keyval, targets=None, token = None, bev_spatial_shape = None) -> Dict[str, torch.Tensor]:
