@@ -1,0 +1,1065 @@
+import math
+import pickle
+from typing import Dict
+import numpy as np
+import torch
+import torch.nn as nn
+import copy
+from navsim.agents.diffusiondrive.transfuser_config import TransfuserConfig
+from navsim.agents.diffusiondrive.transfuser_backbone import TransfuserBackbone
+from navsim.agents.diffusiondrive.transfuser_features import BoundingBox2DIndex
+from navsim.common.enums import StateSE2Index
+from diffusers.schedulers import FlowMatchEulerDiscreteScheduler, FlowMatchHeunDiscreteScheduler
+from navsim.agents.diffusiondrive.modules.conditional_unet1d import ConditionalUnet1D,SinusoidalPosEmb
+import torch.nn.functional as F
+from navsim.agents.diffusiondrive.modules.blocks import linear_relu_ln,bias_init_with_prob, gen_sineembed_for_position, GridSampleCrossBEVAttention
+from navsim.agents.diffusiondrive.modules.multimodal_loss import DiffLossComputer, LossComputer
+from torch.nn import TransformerDecoder,TransformerDecoderLayer
+from typing import Any, List, Dict, Optional, Union
+from torch.utils.data import default_collate
+from scipy.stats import gaussian_kde
+from navsim.agents.diffusiondrive.utils import RewardConditionEncoder, REWARD_KEYS, RewardEncoderV2, RewardEncoderV3
+
+import os
+
+DEBUG = bool(int(os.environ["DEBUG"])) if "DEBUG" in os.environ else False
+HORIZON = 8
+TIME_INTERVAL = 0.5
+ACTION_DIM_IN = 4
+ACTION_DIM_OUT = 4
+ACTION_DIM_ORI = 3
+REWARD_DIM_IN = 64
+# V2: use keyval instead of upscaled bev feature map for scene cross attention
+
+class V2TransfuserModel(nn.Module):
+    """Torch module for Transfuser."""
+
+    def __init__(self, config: TransfuserConfig):
+        """
+        Initializes TransFuser torch module.
+        :param config: global config dataclass of TransFuser.
+        """
+
+        super().__init__()
+
+        self._query_splits = [
+            1,
+            config.num_bounding_boxes,
+        ]
+
+        self._config = config
+        self._backbone = TransfuserBackbone(config)
+
+        self._keyval_embedding = nn.Embedding(8**2 + 1, config.tf_d_model)  # 8x8 feature grid + trajectory
+        self._query_embedding = nn.Embedding(sum(self._query_splits), config.tf_d_model)
+
+        # usually, the BEV features are variable in size.
+        self._bev_downscale = nn.Conv2d(512, config.tf_d_model, kernel_size=1)
+        self._status_encoding = nn.Linear(4 + 2 + 2, config.tf_d_model)
+
+        self._bev_semantic_head = nn.Sequential(
+            nn.Conv2d(
+                config.bev_features_channels,
+                config.bev_features_channels,
+                kernel_size=(3, 3),
+                stride=1,
+                padding=(1, 1),
+                bias=True,
+            ),
+            nn.ReLU(inplace=True),
+            nn.Conv2d(
+                config.bev_features_channels,
+                config.num_bev_classes,
+                kernel_size=(1, 1),
+                stride=1,
+                padding=0,
+                bias=True,
+            ),
+            nn.Upsample(
+                size=(config.lidar_resolution_height // 2, config.lidar_resolution_width),
+                mode="bilinear",
+                align_corners=False,
+            ),
+        )
+
+        tf_decoder_layer = nn.TransformerDecoderLayer(
+            d_model=config.tf_d_model,
+            nhead=config.tf_num_head,
+            dim_feedforward=config.tf_d_ffn,
+            dropout=config.tf_dropout,
+            batch_first=True,
+        )
+
+        self._tf_decoder = nn.TransformerDecoder(tf_decoder_layer, config.tf_num_layers)
+        self._agent_head = AgentHead(
+            num_agents=config.num_bounding_boxes,
+            d_ffn=config.tf_d_ffn,
+            d_model=config.tf_d_model,
+        )
+
+        self._trajectory_head = TrajectoryHead(
+            num_poses=config.trajectory_sampling.num_poses,
+            d_ffn=config.tf_d_ffn,
+            d_model=config.tf_d_model,
+            n_layers=config.transformer_n_layers,
+            config=config,
+            reward_encoder=config.reward_encoder,
+            reward_injection=config.reward_injection
+        )
+        # self.bev_proj = nn.Sequential(
+        #     *linear_relu_ln(256, 1, 1,320),
+        # )
+
+
+    def forward(self, features: Dict[str, torch.Tensor], targets: Dict[str, torch.Tensor]=None) -> Dict[str, torch.Tensor]:
+        """Torch module forward pass."""
+
+        camera_feature: torch.Tensor = features["camera_feature"]
+        lidar_feature: torch.Tensor = features["lidar_feature"]
+        status_feature: torch.Tensor = features["status_feature"]
+        
+        tokens: torch.Tensor = features["token"] if "token" in features else None
+
+        batch_size = status_feature.shape[0]
+
+        bev_feature_upscale, bev_feature, _ = self._backbone(camera_feature, lidar_feature)
+        # cross_bev_feature = bev_feature_upscale
+        # bev_spatial_shape = bev_feature_upscale.shape[2:]
+        # concat_cross_bev_shape = bev_feature.shape[2:]
+        bev_feature = self._bev_downscale(bev_feature).flatten(-2, -1)
+        bev_feature = bev_feature.permute(0, 2, 1)
+        status_encoding = self._status_encoding(status_feature)
+        # not sure whether concat ego status to scene feature is good
+        keyval = torch.concatenate([bev_feature, status_encoding[:, None]], dim=1)
+        keyval += self._keyval_embedding.weight[None, ...]
+
+        # concat_cross_bev = keyval[:,:-1].permute(0,2,1).contiguous().view(batch_size, -1, concat_cross_bev_shape[0], concat_cross_bev_shape[1])
+        # # upsample to the same shape as bev_feature_upscale
+
+        # concat_cross_bev = F.interpolate(concat_cross_bev, size=bev_spatial_shape, mode='bilinear', align_corners=False)
+        # # concat concat_cross_bev and cross_bev_feature
+        # cross_bev_feature = torch.cat([concat_cross_bev, cross_bev_feature], dim=1)
+
+        # cross_bev_feature = self.bev_proj(cross_bev_feature.flatten(-2,-1).permute(0,2,1))
+        # cross_bev_feature = cross_bev_feature.permute(0,2,1).contiguous().view(batch_size, -1, bev_spatial_shape[0], bev_spatial_shape[1])
+        query = self._query_embedding.weight[None, ...].repeat(batch_size, 1, 1)
+        query_out = self._tf_decoder(query, keyval)
+
+        bev_semantic_map = self._bev_semantic_head(bev_feature_upscale)
+        _, agents_query = query_out.split(self._query_splits, dim=1)
+
+        output: Dict[str, torch.Tensor] = {"bev_semantic_map": bev_semantic_map}
+
+        trajectory = self._trajectory_head(query_out, keyval, targets=targets, token = tokens)
+        output.update(trajectory)
+
+        agents = self._agent_head(agents_query)
+        output.update(agents)
+
+        return output
+
+class AgentHead(nn.Module):
+    """Bounding box prediction head."""
+
+    def __init__(
+        self,
+        num_agents: int,
+        d_ffn: int,
+        d_model: int,
+    ):
+        """
+        Initializes prediction head.
+        :param num_agents: maximum number of agents to predict
+        :param d_ffn: dimensionality of feed-forward network
+        :param d_model: input dimensionality
+        """
+        super(AgentHead, self).__init__()
+
+        self._num_objects = num_agents
+        self._d_model = d_model
+        self._d_ffn = d_ffn
+
+        self._mlp_states = nn.Sequential(
+            nn.Linear(self._d_model, self._d_ffn),
+            nn.ReLU(),
+            nn.Linear(self._d_ffn, BoundingBox2DIndex.size()),
+        )
+
+        self._mlp_label = nn.Sequential(
+            nn.Linear(self._d_model, 1),
+        )
+
+    def forward(self, agent_queries) -> Dict[str, torch.Tensor]:
+        """Torch module forward pass."""
+
+        agent_states = self._mlp_states(agent_queries)
+        agent_states[..., BoundingBox2DIndex.POINT] = agent_states[..., BoundingBox2DIndex.POINT].tanh() * 32
+        agent_states[..., BoundingBox2DIndex.HEADING] = agent_states[..., BoundingBox2DIndex.HEADING].tanh() * np.pi
+
+        agent_labels = self._mlp_label(agent_queries).squeeze(dim=-1)
+
+        return {"agent_states": agent_states, "agent_labels": agent_labels}
+
+class DiffMotionPlanningRefinementModule(nn.Module):
+    def __init__(
+        self,
+        embed_dims=256,
+        ego_fut_ts=8,
+        ego_fut_mode=20,
+        if_zeroinit_reg=True,
+    ):
+        super(DiffMotionPlanningRefinementModule, self).__init__()
+        self.embed_dims = embed_dims
+        self.ego_fut_ts = ego_fut_ts
+        self.ego_fut_mode = ego_fut_mode
+        self.plan_cls_branch = nn.Sequential(
+            *linear_relu_ln(embed_dims, 1, 2),
+            nn.Linear(embed_dims, 1),
+        )
+        self.plan_reg_branch = nn.Sequential(
+            nn.Linear(embed_dims, embed_dims),
+            nn.ReLU(),
+            nn.Linear(embed_dims, embed_dims),
+            nn.ReLU(),
+            nn.Linear(embed_dims, ego_fut_ts * 3),
+        )
+        self.if_zeroinit_reg = False
+
+        self.init_weight()
+
+    def init_weight(self):
+        if self.if_zeroinit_reg:
+            nn.init.constant_(self.plan_reg_branch[-1].weight, 0)
+            nn.init.constant_(self.plan_reg_branch[-1].bias, 0)
+
+        bias_init = bias_init_with_prob(0.01)
+        nn.init.constant_(self.plan_cls_branch[-1].bias, bias_init)
+    def forward(
+        self,
+        traj_feature,
+    ):
+        bs, ego_fut_mode, _ = traj_feature.shape
+
+        # 6. get final prediction
+        traj_feature = traj_feature.view(bs, ego_fut_mode,-1)
+        plan_cls = self.plan_cls_branch(traj_feature).squeeze(-1)
+        traj_delta = self.plan_reg_branch(traj_feature)
+        plan_reg = traj_delta.reshape(bs,ego_fut_mode, self.ego_fut_ts, 3)
+
+        return plan_reg, plan_cls
+class ModulationLayer(nn.Module):
+
+    def __init__(self, embed_dims: int, condition_dims: int):
+        super(ModulationLayer, self).__init__()
+        self.if_zeroinit_scale=False
+        self.embed_dims = embed_dims
+        self.scale_shift_mlp = nn.Sequential(
+            nn.Mish(),
+            nn.Linear(condition_dims, embed_dims*2),
+        )
+        self.init_weight()
+
+    def init_weight(self):
+        if self.if_zeroinit_scale:
+            nn.init.constant_(self.scale_shift_mlp[-1].weight, 0)
+            nn.init.constant_(self.scale_shift_mlp[-1].bias, 0)
+
+    def forward(
+        self,
+        traj_feature,
+        time_embed,
+        global_cond=None,
+        global_img=None,
+    ):
+        if global_cond is not None:
+            global_feature = torch.cat([
+                    global_cond, time_embed
+                ], axis=-1)
+        else:
+            global_feature = time_embed
+        if global_img is not None:
+            global_img = global_img.flatten(2,3).permute(0,2,1).contiguous()
+            global_feature = torch.cat([
+                    global_img, global_feature
+                ], axis=-1)
+        
+        scale_shift = self.scale_shift_mlp(global_feature)
+        scale,shift = scale_shift.chunk(2,dim=-1)
+        traj_feature = traj_feature * (1 + scale) + shift
+        return traj_feature
+
+
+# class CustomTransformerDecoderLayer(nn.Module):
+#     def __init__(self, 
+#                  num_poses,
+#                  d_model,
+#                  d_ffn,
+#                  config,
+#                  ):
+#         super().__init__()
+#         self.dropout = nn.Dropout(0.1)
+#         self.dropout1 = nn.Dropout(0.1)
+#         self.cross_bev_attention = GridSampleCrossBEVAttention(
+#             config.tf_d_model,
+#             config.tf_num_head,
+#             num_points=num_poses,
+#             config=config,
+#             in_bev_dims=256,
+#         )
+#         self.cross_agent_attention = nn.MultiheadAttention(
+#             config.tf_d_model,
+#             config.tf_num_head,
+#             dropout=config.tf_dropout,
+#             batch_first=True,
+#         )
+#         self.cross_ego_attention = nn.MultiheadAttention(
+#             config.tf_d_model,
+#             config.tf_num_head,
+#             dropout=config.tf_dropout,
+#             batch_first=True,
+#         )
+#         self.ffn = nn.Sequential(
+#             nn.Linear(config.tf_d_model, config.tf_d_ffn),
+#             nn.ReLU(),
+#             nn.Linear(config.tf_d_ffn, config.tf_d_model),
+#         )
+#         self.norm1 = nn.LayerNorm(config.tf_d_model)
+#         self.norm2 = nn.LayerNorm(config.tf_d_model)
+#         self.norm3 = nn.LayerNorm(config.tf_d_model)
+#         self.time_modulation = ModulationLayer(config.tf_d_model,256)
+#         self.task_decoder = DiffMotionPlanningRefinementModule(
+#             embed_dims=config.tf_d_model,
+#             ego_fut_ts=num_poses,
+#             ego_fut_mode=20,
+#         )
+
+#     def forward(self, 
+#                 traj_feature, 
+#                 noisy_traj_points, 
+#                 bev_feature, 
+#                 bev_spatial_shape, 
+#                 agents_query, 
+#                 ego_query, 
+#                 time_embed, 
+#                 status_encoding,
+#                 global_img=None):
+#         traj_feature = self.cross_bev_attention(traj_feature,noisy_traj_points,bev_feature,bev_spatial_shape)
+#         traj_feature = traj_feature + self.dropout(self.cross_agent_attention(traj_feature, agents_query,agents_query)[0])
+#         traj_feature = self.norm1(traj_feature)
+        
+#         # traj_feature = traj_feature + self.dropout(self.self_attn(traj_feature, traj_feature, traj_feature)[0])
+
+#         # 4.5 cross attention with  ego query
+#         traj_feature = traj_feature + self.dropout1(self.cross_ego_attention(traj_feature, ego_query,ego_query)[0])
+#         traj_feature = self.norm2(traj_feature)
+        
+#         # 4.6 feedforward network
+#         traj_feature = self.norm3(self.ffn(traj_feature))
+#         # 4.8 modulate with time steps
+#         traj_feature = self.time_modulation(traj_feature, time_embed,global_cond=None,global_img=global_img)
+        
+#         # 4.9 predict the offset & heading
+#         poses_reg, poses_cls = self.task_decoder(traj_feature) #bs,20,8,3; bs,20
+#         poses_reg[...,:2] = poses_reg[...,:2] + noisy_traj_points
+#         poses_reg[..., StateSE2Index.HEADING] = poses_reg[..., StateSE2Index.HEADING].tanh() * np.pi
+
+#         return poses_reg, poses_cls
+# def _get_clones(module, N):
+#     # FIXME: copy.deepcopy() is not defined on nn.module
+#     return nn.ModuleList([copy.deepcopy(module) for i in range(N)])
+
+
+# class CustomTransformerDecoder(nn.Module):
+#     def __init__(
+#         self, 
+#         decoder_layer, 
+#         num_layers,
+#         norm=None,
+#     ):
+#         super().__init__()
+#         torch._C._log_api_usage_once(f"torch.nn.modules.{self.__class__.__name__}")
+#         self.layers = _get_clones(decoder_layer, num_layers)
+#         self.num_layers = num_layers
+    
+#     def forward(self, 
+#                 traj_feature, 
+#                 noisy_traj_points, 
+#                 bev_feature, 
+#                 bev_spatial_shape, 
+#                 agents_query, 
+#                 ego_query, 
+#                 time_embed, 
+#                 status_encoding,
+#                 global_img=None):
+#         poses_reg_list = []
+#         poses_cls_list = []
+#         traj_points = noisy_traj_points
+#         for mod in self.layers:
+#             poses_reg, poses_cls = mod(traj_feature, traj_points, bev_feature, bev_spatial_shape, agents_query, ego_query, time_embed, status_encoding,global_img)
+#             poses_reg_list.append(poses_reg)
+#             poses_cls_list.append(poses_cls)
+#             traj_points = poses_reg[...,:2].clone().detach()
+#         return poses_reg_list, poses_cls_list
+
+class AdaLayerNormContinuous(nn.Module):
+    r"""
+    Adaptive normalization layer with a norm layer (layer_norm or rms_norm).
+
+    Args:
+        embedding_dim (`int`): Embedding dimension to use during projection.
+        conditioning_embedding_dim (`int`): Dimension of the input condition.
+        elementwise_affine (`bool`, defaults to `True`):
+            Boolean flag to denote if affine transformation should be applied.
+        eps (`float`, defaults to 1e-5): Epsilon factor.
+        bias (`bias`, defaults to `True`): Boolean flag to denote if bias should be use.
+        norm_type (`str`, defaults to `"layer_norm"`):
+            Normalization layer to use. Values supported: "layer_norm", "rms_norm".
+    """
+
+    def __init__(
+        self,
+        embedding_dim: int,
+        conditioning_embedding_dim: int,
+        # NOTE: It is a bit weird that the norm layer can be configured to have scale and shift parameters
+        # because the output is immediately scaled and shifted by the projected conditioning embeddings.
+        # Note that AdaLayerNorm does not let the norm layer have scale and shift parameters.
+        # However, this is how it was implemented in the original code, and it's rather likely you should
+        # set `elementwise_affine` to False.
+        elementwise_affine=True,
+        eps=1e-5,
+        bias=True,
+    ):
+        super().__init__()
+        self.silu = nn.SiLU()
+        self.linear = nn.Linear(conditioning_embedding_dim, embedding_dim * 2, bias=bias)
+        self.norm = nn.LayerNorm(embedding_dim, eps, elementwise_affine, bias)
+
+
+    def forward(self, x: torch.Tensor, conditioning_embedding: torch.Tensor) -> torch.Tensor:
+        # convert back to the original dtype in case `conditioning_embedding`` is upcasted to float32 (needed for hunyuanDiT)
+        emb = self.linear(self.silu(conditioning_embedding).to(x.dtype))
+        scale, shift = torch.chunk(emb, 2, dim=1)
+        x = self.norm(x) * (1 + scale)[:, None, :] + shift[:, None, :]
+        return x
+
+class GEGLU(nn.Module):
+    r"""
+    A [variant](https://huggingface.co/papers/2002.05202) of the gated linear unit activation function.
+
+    Parameters:
+        dim_in (`int`): The number of channels in the input.
+        dim_out (`int`): The number of channels in the output.
+        bias (`bool`, defaults to True): Whether to use a bias in the linear layer.
+    """
+
+    def __init__(self, dim_in: int, dim_out: int, bias: bool = True):
+        super().__init__()
+        self.proj = nn.Linear(dim_in, dim_out * 2, bias=bias)
+
+    def gelu(self, gate: torch.Tensor) -> torch.Tensor:
+        return F.gelu(gate)
+
+    def forward(self, hidden_states):
+        hidden_states = self.proj(hidden_states)
+        hidden_states, gate = hidden_states.chunk(2, dim=-1)
+        return hidden_states * self.gelu(gate)
+
+class CustomTransformerDecoderLayer(nn.Module):
+    def __init__(self, 
+                 num_poses,
+                 d_model,
+                 d_ffn,
+                 config,
+                 ada_dim = None
+                 ):
+        super().__init__()
+
+        self.self_attention = nn.MultiheadAttention(
+            config.tf_d_model,
+            config.tf_num_head,
+            dropout=config.tf_dropout,
+            batch_first=True,
+        )
+
+        self.cross_bev_attention = nn.MultiheadAttention(
+            config.tf_d_model,
+            config.tf_num_head,
+            dropout=config.tf_dropout,
+            batch_first=True,
+        )
+        self.cross_agent_attention = nn.MultiheadAttention(
+            config.tf_d_model,
+            config.tf_num_head,
+            dropout=config.tf_dropout,
+            batch_first=True,
+        )
+        self.ffn = nn.Sequential(
+            GEGLU(config.tf_d_model, config.tf_d_ffn),
+            nn.Linear(config.tf_d_ffn, config.tf_d_model),
+        )
+        ada_dim = config.tf_d_model if ada_dim is None else ada_dim
+        self.norm1 = AdaLayerNormContinuous(config.tf_d_model, ada_dim)
+        self.norm2 = AdaLayerNormContinuous(config.tf_d_model, ada_dim)
+        self.norm3 = AdaLayerNormContinuous(config.tf_d_model, ada_dim)
+        self.norm4 = nn.LayerNorm(config.tf_d_model)
+
+
+    def forward(self, 
+                traj_feature,
+                bev_feature,
+                agents_feature,
+                time_embed):
+        traj_feature = self.norm1(traj_feature, time_embed)
+        traj_feature = traj_feature + self.self_attention(traj_feature, traj_feature, traj_feature)[0]
+        
+        traj_feature = self.norm2(traj_feature, time_embed)
+        traj_feature = traj_feature + self.cross_bev_attention(traj_feature, bev_feature, bev_feature)[0]
+        
+        traj_feature = self.norm3(traj_feature, time_embed)
+        traj_feature = traj_feature + self.cross_agent_attention(traj_feature, agents_feature, agents_feature)[0]
+        
+        traj_feature = self.norm4(traj_feature)
+        traj_feature = traj_feature + self.ffn(traj_feature)
+
+        return traj_feature
+
+def _get_clones(module, N):
+    # FIXME: copy.deepcopy() is not defined on nn.module
+    return nn.ModuleList([copy.deepcopy(module) for i in range(N)])
+
+
+# V2
+class SeqPosEmb(nn.Module):
+    def __init__(self, dim, max_len=5000):
+        super().__init__()
+        pe = torch.zeros(max_len, dim)
+        position = torch.arange(0, max_len, dtype=torch.float).unsqueeze(1)
+        div_term = torch.exp(torch.arange(0, dim, 2).float() * (-math.log(10000.0) / dim))
+        pe[:, 0::2] = torch.sin(position * div_term)
+        pe[:, 1::2] = torch.cos(position * div_term)
+        self.register_buffer('pe', pe.unsqueeze(0)) # [1, Max_Len, Dim]
+
+    def forward(self, x):
+        # x shape: [1, seq_len] or scalar
+        # 这里传入 indices 或者直接截取
+        seq_len = x.shape[1]
+        return self.pe[:, :seq_len, :]
+
+
+class CustomTransformerDecoder(nn.Module):
+    def __init__(
+        self, 
+        decoder_layer, 
+        num_layers,
+        d_model,
+        reward_injection = "concat",
+        num_rewards = 9
+    ):
+        super().__init__()
+        torch._C._log_api_usage_once(f"torch.nn.modules.{self.__class__.__name__}")
+        self.layers = _get_clones(decoder_layer, num_layers)
+        self.num_layers = num_layers
+        self.proj_in_traj = nn.Linear(ACTION_DIM_IN, d_model)
+        self.proj_out = nn.Linear(d_model, ACTION_DIM_OUT) # to x,y,heading_sin,heading_cos
+        self.time_mlp = nn.Sequential(
+            SinusoidalPosEmb(d_model),
+            nn.Linear(d_model, d_model * 4),
+            nn.Mish(),
+            nn.Linear(d_model * 4, d_model),
+        )
+
+        self.traj_pos_emb = SeqPosEmb(d_model, max_len=HORIZON)
+        if reward_injection in ["concat", "cross"]:
+            self.reward_pos_emb = nn.Parameter(torch.randn(1, num_rewards, d_model) * 0.02)
+            self.type_emb_reward = nn.Parameter(torch.randn(1, 1, d_model) * 0.02)
+            self.type_emb_traj = nn.Parameter(torch.randn(1, 1, d_model) * 0.02)
+
+        self.input_norm = nn.LayerNorm(d_model)
+        self.reward_injection = reward_injection
+    
+    def forward(self, 
+                sample, 
+                bev_feature, 
+                agents_feature, 
+                timestep,
+                reward_cond_emb):
+
+        timesteps = timestep
+        if not torch.is_tensor(timesteps):
+            timesteps = torch.tensor([timesteps], dtype=torch.long, device=sample.device)
+        elif torch.is_tensor(timesteps) and len(timesteps.shape) == 0:
+            timesteps = timesteps[None].to(sample.device)
+        # broadcast to batch dimension in a way that's compatible with ONNX/Core ML
+        timesteps = timesteps.expand(sample.shape[0])
+
+        # scale from [0-1] to [0-1000]
+        timesteps = timesteps * 1000
+        time_embed = self.time_mlp(timesteps)
+    
+        batch_size, traj_len, _ = sample.shape
+        device = sample.device
+
+        traj_emb = self.proj_in_traj(sample)
+        pos_ids = torch.arange(traj_len, device=device).unsqueeze(0)
+        t_pos_emb = self.traj_pos_emb(pos_ids)
+        traj_emb = traj_emb + t_pos_emb
+
+        input_tokens = traj_emb
+        cross_tokens = bev_feature
+        cond_embed = time_embed
+
+        if self.reward_injection in ["concat", "cross"]:
+            reward_emb = reward_cond_emb + self.reward_pos_emb + self.type_emb_reward
+            if self.reward_injection == "concat":
+                traj_emb = traj_emb + self.type_emb_traj
+                input_tokens = torch.cat([reward_emb, traj_emb], dim=1)
+            elif self.reward_injection == "cross":
+                bev_feature = bev_feature + self.type_emb_traj
+                cross_tokens = torch.cat([reward_emb, bev_feature], dim=1)
+        elif self.reward_injection == "adaln":
+            cond_embed = torch.cat([time_embed, reward_cond_emb], dim = -1)
+        
+        input_tokens = self.input_norm(input_tokens)
+
+        for mod in self.layers:
+            input_tokens = mod(input_tokens,cross_tokens, agents_feature, cond_embed)
+        
+        x_pred = self.proj_out(input_tokens)[:,-traj_len:,:]
+        return x_pred
+
+
+class TrajectoryHead(nn.Module):
+    """Trajectory prediction head."""
+
+    def __init__(self, num_poses: int, d_ffn: int, d_model: int, n_layers: str, config: TransfuserConfig,
+                 reward_encoder = "v2",
+                 reward_injection = "concat"):
+        """
+        Initializes trajectory head.
+        :param num_poses: number of (x,y,θ) poses to predict
+        :param d_ffn: dimensionality of feed-forward network
+        :param d_model: input dimensionality
+        """
+        super(TrajectoryHead, self).__init__()
+
+        self._num_poses = num_poses
+        self._d_model = d_model
+        self._d_ffn = d_ffn
+        self._n_layers = n_layers
+        self.diff_loss_weight = 2.0
+        self.ego_fut_mode = 20
+        self.sampling_alpha = 0.6
+        self.num_traj_sample = config.num_traj_sample
+
+        self.diffusion_scheduler = FlowMatchEulerDiscreteScheduler(
+            num_train_timesteps=1000,
+        )
+
+        # reward_pack_path = "/mnt/pfs-am/e2e-data/lixirui/navsim_workplace/dataset/traj_pdm_v2/ori/navtrain_8192_density.pkl"
+        # with open(reward_pack_path, "rb") as f:
+        #     self.reward_pack = pickle.load(f)
+        
+        self.reward_pack = None
+        self.reward_pack_path = config.reward_pack_path
+        
+        traj_list_path = config.traj_list_path
+        traj_list = np.load(traj_list_path)[:,4::5,:]
+
+        self.traj_list = nn.Parameter(
+            torch.tensor(traj_list, dtype=torch.float32),
+            requires_grad=False,
+        )
+
+        # plan_anchor = np.load(plan_anchor_path)
+
+        # self.plan_anchor = nn.Parameter(
+        #     torch.tensor(plan_anchor, dtype=torch.float32),
+        #     requires_grad=False,
+        # ) # 20,8,2
+        # self.plan_anchor_encoder = nn.Sequential(
+        #     *linear_relu_ln(d_model, 1, 1,512),
+        #     nn.Linear(d_model, d_model),
+        # )
+
+        ada_dim = config.tf_d_model * 2 if reward_injection == "adaln" else config.tf_d_model
+        diff_decoder_layer = CustomTransformerDecoderLayer(
+            num_poses=num_poses,
+            d_model=d_model,
+            d_ffn=d_ffn,
+            config=config,
+            ada_dim = ada_dim
+        )
+        
+        merge_tokens = (reward_injection == "adaln")
+        if reward_encoder == "v2":
+            self.reward_cond_encoder = RewardEncoderV2(condition_dim=d_model,merge_tokens=merge_tokens)
+        elif reward_encoder == "v3":
+            self.reward_cond_encoder = RewardEncoderV3(condition_dim=d_model,merge_tokens=merge_tokens)
+        self.num_rewards = self.reward_cond_encoder.num_rewards
+        
+        # self.reward_encoder = reward_encoder
+
+        self.reward_injection = reward_injection
+        self.diff_decoder = CustomTransformerDecoder(diff_decoder_layer, n_layers, d_model, reward_injection = reward_injection, num_rewards=self.num_rewards)
+        # num_reward = 5 if reward_encoder == "v3" else 9
+
+
+
+        # self.loss_computer = DiffLossComputer(config)
+
+        self.inference_num_timesteps = config.inference_num_timesteps
+    
+    def load_rewards(self):
+        reward_pack_path = self.reward_pack_path
+        with open(reward_pack_path, "rb") as f:
+            self.reward_pack = pickle.load(f)
+
+    def norm_odo(self, odo_info_fut):
+        # Norm the trajs to [-2,2]
+        x = odo_info_fut[..., 0:1]
+        y = odo_info_fut[..., 1:2]
+        sin = odo_info_fut[..., 2:3].sin()
+        cos = odo_info_fut[..., 2:3].cos()
+
+        x = 4*(x + 1.2)/56.9 -2
+        y = 4*(y + 20)/40 -2
+        
+        return torch.cat([x, y, sin, cos], dim=-1)
+
+    def denorm_odo(self, odo_info_fut):
+        x = odo_info_fut[..., 0:1]
+        y = odo_info_fut[..., 1:2]
+        sin = odo_info_fut[..., 2:3]
+        cos = odo_info_fut[..., 3:4]
+
+        x = (x + 2)/4 * 56.9 - 1.2
+        y = (y + 2)/4 * 40 - 20
+        heading = torch.atan2(sin, cos)
+        return torch.cat([x, y, heading], dim=-1)
+
+        
+
+
+    def forward(self, agents_query, keyval, targets=None, token = None) -> Dict[str, torch.Tensor]:
+        """Torch module forward pass."""
+
+
+        if self.training:
+            return self.forward_train(agents_query, keyval, targets, token)
+        else:
+            return self.forward_test(agents_query, keyval, targets = targets)
+
+    def traj_sampling(self, traj_list, reward_list):
+        sampled_rewards = []
+        sampled_trajs = []
+        for reward in reward_list:
+            # if "prob_density" not in reward:
+            #     scores = reward["pdm_score"]
+            #     jittered_scores = scores + np.random.normal(0, 1e-4, size=len(scores))
+        
+            #     try:
+            #         kde = gaussian_kde(jittered_scores)
+            #         density = kde(jittered_scores)
+            #     except:
+            #         density = np.ones_like(scores) # Fallback
+            # else:
+            #     # --- 1. 计算权重 (保持原有逻辑) ---
+            density = reward["prob_density"]
+            epsilon = 1e-8
+            inverse_density = 1.0 / (density + epsilon)
+            
+            # 应用 alpha 并归一化
+            weights = np.power(inverse_density, self.sampling_alpha)
+            weights = weights / np.sum(weights)
+            
+            # --- 2. 获取采样索引 ---
+            resampled_indices = np.random.choice(
+                np.arange(len(density)), 
+                size=self.num_traj_sample, 
+                p=weights
+            )
+
+            if "traj_mask" in reward:
+                cur_traj_list = traj_list[torch.from_numpy(reward["traj_mask"])]
+            else:
+                cur_traj_list = traj_list
+
+            sampled_trajs.append(cur_traj_list[torch.from_numpy(resampled_indices)])
+            
+            # --- 3. 字典切片 ---
+            # 创建一个新的单样本字典，包含所有 key 切片后的数据
+            # 这一步替代了你原来的 ret_reward_list[key].append(...)
+            single_sampled_dict = {
+                key: value[resampled_indices] 
+                for key, value in reward.items()
+            }
+            
+            sampled_rewards.append(single_sampled_dict)
+
+        # --- 4. 一键合并 (List of Dicts -> Dict of Stacked Tensors) ---
+        # default_collate 会自动将 numpy 数组转换为 Tensor 并进行 stack
+        return default_collate(sampled_trajs), default_collate(sampled_rewards)
+
+    def generate_drop_mask(
+        self,
+        batch_size, 
+        num_rewards, 
+        p_uncond=0.10,    # 模式1: Unconditional (全扔) 的概率
+        p_partial=0.40,   # 模式2: Partial/Independent (随机扔) 的概率
+        indep_prob=0.5,   # 在模式2中，每个 metric 被扔掉的概率 (通常为 0.5)
+        device='cpu'
+    ):
+        """
+        生成用于 Classifier-Free Guidance 训练的 Drop Mask。
+        
+        模式分布:
+        1. Unconditional (p_uncond): 所有 mask = True
+        2. Partial (p_partial): 每个 metric 独立以 indep_prob 概率设为 True
+        3. Full Conditional (剩余概率): 所有 mask = False
+        """
+        
+        # 1. 为每个样本随机生成一个 [0, 1] 的概率值，决定它属于哪种模式
+        # shape: [B]
+        mode_probs = torch.rand(batch_size, device=device)
+        
+        # 2. 初始化 Mask，默认为 False (即 Full Conditional 模式)
+        # 这样我们只需要处理 Uncond 和 Partial 两种情况，剩下的自动就是 Full Cond
+        drop_mask = torch.zeros((batch_size, num_rewards), dtype=torch.bool, device=device)
+        
+        # -------------------------------------------------------
+        # 模式 1: Unconditional (全丢弃)
+        # -------------------------------------------------------
+        # 判定条件: random_val < p_uncond
+        is_uncond = mode_probs < p_uncond
+        # 将满足条件的样本的所有 metric (除了PDM Score)设为 True
+        drop_mask[is_uncond, :-1] = True
+        
+        # -------------------------------------------------------
+        # 模式 2: Partial / Independent Drop (部分随机丢弃)
+        # -------------------------------------------------------
+        # 判定条件: p_uncond <= random_val < (p_uncond + p_partial)
+        is_partial = (mode_probs >= p_uncond) & (mode_probs < (p_uncond + p_partial))
+        
+        # 只有当存在样本落入 Partial 模式时才计算，节省计算资源
+        if is_partial.any():
+            # 生成一个独立的伯努利分布 mask，shape [B, N]
+            # 这里的 indep_prob 控制“混乱程度”，0.5 表示平均扔掉一半 metric
+            random_drop_matrix = torch.rand((batch_size, num_rewards), device=device) < indep_prob
+            
+            # 只更新那些被选中为 Partial 模式的行
+            # 注意：使用 boolean indexing 更新
+            drop_mask[is_partial, :] = random_drop_matrix[is_partial, :]
+            
+        # -------------------------------------------------------
+        # 模式 3: Full Conditional (全保留)
+        # -------------------------------------------------------
+        # 隐式处理：既不满足 Uncond 也不满足 Partial 的行，保持初始化的全是 False
+        
+        return drop_mask
+
+    def get_partial_max_drop_mask(self, device, batch_size):
+        if self.num_rewards == 5:
+            drop_mask = [True, False, True, False, False]
+        elif self.num_rewards == 9:
+            drop_mask = [False, False, True, True, True, False, True, False, False]
+        drop_mask = torch.tensor([drop_mask], dtype=torch.bool, device = device).expand(batch_size, -1)
+        return drop_mask
+
+    def forward_train(self, agents_query, keyval, targets=None, token = None) -> Dict[str, torch.Tensor]:
+        
+        if self.reward_pack is None:
+            self.load_rewards()
+
+        device = agents_query.device
+        reward_list = [self.reward_pack[tk] for tk in token]
+        resampled_trajs, resampled_rewards = self.traj_sampling(self.traj_list, reward_list)
+        drop_mask = self.generate_drop_mask(agents_query.shape[0] * self.num_traj_sample, self.num_rewards)
+        resampled_rewards = {k: v.view(-1).to(device) for k, v in resampled_rewards.items()}
+
+        reward_cond_emb = self.reward_cond_encoder(resampled_rewards, drop_mask)
+
+        agents_query = agents_query.repeat_interleave(self.num_traj_sample, dim = 0)
+        keyval = keyval.repeat_interleave(self.num_traj_sample, dim = 0)
+        bs = keyval.shape[0]
+
+        # 1. add truncated noise to the plan anchor
+        # plan_anchor = self.plan_anchor.unsqueeze(0).repeat(bs,1,1,1)
+        # target_traj = targets["trajectory"]
+        target_traj = resampled_trajs.view(-1, HORIZON, ACTION_DIM_ORI)
+        odo_target_traj = self.norm_odo(target_traj)
+        timesteps = torch.rand(
+            (bs), device=device
+        )
+        t = timesteps.view(-1, 1, 1)
+        noise = torch.randn(odo_target_traj.shape, device=device)
+
+        # https://github.com/huggingface/diffusers/blob/94c9613f9993bddbb427e10b7a98ae0072d1c023/examples/flux-control/train_control_flux.py#L42
+        noisy_traj_points = t * odo_target_traj + (1 - t) * noise
+
+        v_target = (odo_target_traj - noisy_traj_points) / torch.clip(1 - t, min = 0.05)
+
+
+        # 4. begin the stacked decoder
+        x_pred = self.diff_decoder(noisy_traj_points, keyval, agents_query, timesteps, reward_cond_emb)
+
+        v_pred = (x_pred - noisy_traj_points) / torch.clip(1 - t, min = 0.05)
+        # trajectory_loss_dict = {}
+        ret_traj_loss = 0
+        trajectory_loss = F.mse_loss(v_pred, v_target)
+        # trajectory_loss_dict[f"trajectory_loss"] = trajectory_loss
+        ret_traj_loss += trajectory_loss
+
+        return {"trajectory": x_pred,"trajectory_loss":ret_traj_loss}
+
+    def forward_test(self, agents_query, keyval, targets = None) -> Dict[str, torch.Tensor]:
+        bs = agents_query.shape[0]
+        device = agents_query.device
+        self.diffusion_scheduler.set_timesteps(self.inference_num_timesteps, device)
+
+        roll_timesteps = self.diffusion_scheduler.timesteps
+        node_num = HORIZON
+        noise = torch.randn([bs, node_num, ACTION_DIM_OUT], device=device)
+        img = noise
+
+        keys = self.reward_cond_encoder.reward_keys
+        max_rewards = {key: torch.ones([bs]).to(device) for key in keys}
+
+        cfg = False
+
+        # ABL: all max
+        # drop_mask = torch.zeros((bs, self.num_rewards), dtype=torch.bool, device=device)
+
+        # ABL: min pdm score
+        # max_rewards = {key: torch.zeros([bs]).to(device) for key in keys}
+        # drop_mask = torch.ones((bs, self.num_rewards), dtype=torch.bool, device=device)
+        # drop_mask[:,-1] = False
+        
+        # max NC   
+        # drop_mask = torch.ones((bs, self.num_rewards), dtype=torch.bool, device=device)
+        # drop_mask[:, 0] = False
+
+        # max EP
+        # drop_mask = torch.ones((bs, self.num_rewards), dtype=torch.bool, device=device)
+        # drop_mask[:, 4] = False
+
+        # max ep_and_pdm_score
+        # drop_mask = torch.ones((bs, self.num_rewards), dtype=torch.bool, device=device)
+        # drop_mask[:, 4] = False
+        # drop_mask[:, -1] = False
+
+        # ABL: max pdm score
+        # drop_mask = torch.ones((bs, self.num_rewards), dtype=torch.bool, device=device)
+        # drop_mask[:,-1] = False
+        
+        # ABL: partial max
+        # drop_mask = torch.tensor([[False, False, True, True, True, False, True, False, False]], dtype=torch.bool, device = device).expand(bs, -1)
+        # drop_mask = self.get_partial_max_drop_mask(device, bs)
+
+        # ABL: parital ep max
+        # drop_mask = torch.tensor([[False, False, True, True, False, False, True, False, False]], dtype=torch.bool, device = device).expand(bs, -1)
+        
+
+        # ABL: cfg
+        # cfg = True
+        # cfg_scale = 5.0
+        # drop_mask = self.get_partial_max_drop_mask(device, bs)
+        # drop_mask_neg = torch.ones((bs, self.num_rewards), dtype=torch.bool, device=device)
+        # reward_cond_emb_neg = self.reward_cond_encoder(max_rewards, drop_mask_neg)
+
+        # cfg = True
+        # cfg_scale = 5.0
+        # max_rewards["ego_progress"] = torch.ones([bs]).to(device) * 0.8
+        # max_rewards["pdm_score"] = torch.ones([bs]).to(device) * 0.95
+        # drop_mask = torch.zeros((bs, self.num_rewards), dtype=torch.bool, device=device)
+        # drop_mask_neg = torch.ones((bs, self.num_rewards), dtype=torch.bool, device=device)
+        # reward_cond_emb_neg = self.reward_cond_encoder(max_rewards, drop_mask_neg)
+
+        # cfg = True
+        # cfg_scale = 5.0
+        # max_rewards["pdm_score"] = torch.ones([bs]).to(device) * 0.95
+        # drop_mask = self.get_partial_max_drop_mask(device, bs)
+        # drop_mask_neg = torch.ones((bs, self.num_rewards), dtype=torch.bool, device=device)
+        # # drop_mask_neg[:, -1] = False
+        # reward_cond_emb_neg = self.reward_cond_encoder(max_rewards, drop_mask_neg)
+
+        cfg = True
+        cfg_scale = 5.0
+        # max_rewards["ego_progress"] = torch.ones([bs]).to(device) * 0.9
+        # max_rewards["pdm_score"] = torch.ones([bs]).to(device) * 0.95
+        drop_mask = [False, False, True, True, True, False, True, False, True]
+        drop_mask = torch.tensor([drop_mask], dtype=torch.bool, device = device).expand(bs, -1)
+        drop_mask_neg = torch.ones((bs, self.num_rewards), dtype=torch.bool, device=device)
+        reward_cond_emb_neg = self.reward_cond_encoder(max_rewards, drop_mask_neg)
+
+
+        # ABL cfg all max
+        # cfg = True
+        # cfg_scale = 5.0
+        # drop_mask = torch.zeros((bs, self.num_rewards), dtype=torch.bool, device=device)
+        # drop_mask_neg = torch.ones((bs, self.num_rewards), dtype=torch.bool, device=device)
+        # reward_cond_emb_neg = self.reward_cond_encoder(max_rewards, drop_mask_neg)
+
+        # ABL: cfg neg prompt
+        # cfg = True
+        # cfg_scale = 5.0
+        # drop_mask = torch.tensor([[False, False, True, True, True, False, True, False, False]], dtype=torch.bool, device = device).expand(bs, -1)
+        # min_rewards = {key: torch.zeros([bs]).to(device) for key in keys}
+        # drop_mask_neg = torch.zeros((bs, self.num_rewards), dtype=torch.bool, device=device)
+        # reward_cond_emb_neg = self.reward_cond_encoder(min_rewards, drop_mask_neg)
+
+
+        # ABL: cfg v2
+        # cfg = True
+        # cfg_scale = 5.0
+        # drop_mask = torch.tensor([[False, False, True, True, True, False, True, False, False]], dtype=torch.bool, device = device).expand(bs, -1)
+        # min_rewards = {key: torch.zeros([bs]).to(device) for key in keys}
+        # # drop_mask_neg = torch.zeros((bs, self.num_rewards), dtype=torch.bool, device=device)
+        # reward_cond_emb_neg = self.reward_cond_encoder(min_rewards, drop_mask)
+
+
+        # ABL: cfg v3
+        # cfg = True
+        # cfg_scale = 5.0
+        # drop_mask = torch.tensor([[False, False, True, True, True, False, True, False, False]], dtype=torch.bool, device = device).expand(bs, -1)
+        # min_rewards = {key: torch.zeros([bs]).to(device) for key in keys}
+        # drop_mask_neg = torch.tensor([[False, False, True, True, True, False, True, True, True]], dtype=torch.bool, device = device).expand(bs, -1)
+        # reward_cond_emb_neg = self.reward_cond_encoder(min_rewards, drop_mask_neg)
+    
+
+        reward_cond_emb = self.reward_cond_encoder(max_rewards, drop_mask)
+
+        if cfg:
+            keyval = torch.cat([keyval, keyval], dim = 0)
+            agents_query = torch.cat([agents_query, agents_query], dim = 0)
+            reward_cond_emb = torch.cat([reward_cond_emb_neg, reward_cond_emb], dim = 0)
+
+    
+        for i, k in enumerate(roll_timesteps[:]):
+            
+            # traj_feature = traj_feature.view(bs,ego_fut_mode,-1)
+
+            # 4. begin the stacked decoder
+            ts = (1 - (k / 1000))
+            if cfg:
+                img = torch.cat([img, img], dim = 0)
+            x_pred = self.diff_decoder(img, keyval, agents_query, ts, reward_cond_emb)
+            # x_start = self.norm_odo(x_start)
+            # Issue: https://github.com/hustvl/DiffusionDrive/issues/43
+
+            v_pred = (x_pred - img) / torch.clip(1 - ts, min = 0.05)
+
+            if cfg:
+                v_pred_neg, v_pred = v_pred.chunk(2, dim = 0)
+                v_pred = v_pred_neg + cfg_scale * (v_pred - v_pred_neg)
+                img = img.chunk(2, dim = 0)[0]
+
+            sample = img
+            
+            timesteps = 1 - self.diffusion_scheduler.sigmas
+            timestep = timesteps[i]
+            timestep_next = timesteps[i + 1]
+            prev_sample = sample + (timestep_next - timestep) * v_pred
+            img = prev_sample
+            pred_original_sample = x_pred
+        ret_traj = self.denorm_odo(img)
+        return {"trajectory": ret_traj}

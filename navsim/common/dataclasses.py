@@ -545,6 +545,20 @@ class SensorConfig:
         )
 
     @classmethod
+    def build_sensors(cls, include: Union[bool, List[int]] = True, include_lidar: Union[bool, List[int]] = True) -> SensorConfig:
+        return SensorConfig(
+            cam_f0=include,
+            cam_l0=include,
+            cam_l1=include,
+            cam_l2=include,
+            cam_r0=include,
+            cam_r1=include,
+            cam_r2=include,
+            cam_b0=include,
+            lidar_pc=include_lidar,
+        )
+
+    @classmethod
     def build_no_sensors(cls) -> SensorConfig:
         """
         Classmethod to load no sensors.

@@ -15,8 +15,9 @@ class TransfuserConfig:
 
     image_architecture: str = "resnet34"
     lidar_architecture: str = "resnet34"
-    bkb_path: str = "/home/users/bencheng.liao/.cache/huggingface/hub/checkpoints/resnet34.a1_in1k/pytorch_model.bin"
-    plan_anchor_path: str = "/home/users/bencheng.liao/PlanWrapper/playground/visualization/kmeans_navsim_traj_20.npy"
+    bkb_path: str = "/mnt/pfs-am/e2e-data/lixirui/models/resnet34.a1_in1k/pytorch_model.bin"
+    plan_anchor_path: str = "/mnt/pfs-am/e2e-data/lixirui/navsim_workplace/dataset/traj_cluster_dd/kmeans_navsim_traj_20.npy"
+    
 
     latent: bool = False
     latent_rad_thresh: float = 4 * np.pi / 9
@@ -74,6 +75,16 @@ class TransfuserConfig:
     tf_num_layers: int = 3
     tf_num_head: int = 8
     tf_dropout: float = 0.0
+
+    # DP
+    vadv2_head_nhead: int = 8
+    vadv2_head_nlayers: int = 3
+    denoising_timesteps: int = 1000
+    dp_layers = 5
+
+    #my
+    inference_num_timesteps = 20
+    transformer_n_layers = 2
 
     # detection
     num_bounding_boxes: int = 30

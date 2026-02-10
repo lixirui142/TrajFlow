@@ -20,8 +20,8 @@ from navsim.agents.abstract_agent import AbstractAgent
 logger = logging.getLogger(__name__)
 
 CONFIG_PATH = "config/training"
-CONFIG_NAME = "default_training"
-
+CONFIG_NAME = os.environ["TRAIN_CONFIG"] if "TRAIN_CONFIG" in os.environ else "default_training"
+print("config name", CONFIG_NAME)
 
 def cache_features(args: List[Dict[str, Union[List[str], DictConfig]]]) -> List[Optional[Any]]:
     """

@@ -9,6 +9,8 @@ import pickle
 import os
 import uuid
 
+# I’ve already fixed it by reducing the thread count or the number of workers.
+
 import hydra
 from hydra.utils import instantiate
 from omegaconf import DictConfig
@@ -25,6 +27,10 @@ from navsim.planning.script.builders.worker_pool_builder import build_worker
 from navsim.planning.simulation.planner.pdm_planner.simulation.pdm_simulator import PDMSimulator
 from navsim.planning.simulation.planner.pdm_planner.scoring.pdm_scorer import PDMScorer
 from navsim.planning.metric_caching.metric_cache import MetricCache
+
+import warnings
+
+warnings.filterwarnings("ignore")
 
 logger = logging.getLogger(__name__)
 
@@ -136,7 +142,22 @@ def main(cfg: DictConfig) -> None:
         }
         for log_file, tokens_list in scene_loader.get_tokens_list_per_log().items()
     ]
-    score_rows: List[Tuple[Dict[str, Any], int, int]] = worker_map(worker, run_pdm_score, data_points)
+    new_data_points = []
+    chunk_size = 20
+    for dp in data_points:
+        cfg = dp["cfg"]
+        log_file = dp["log_file"]
+        tokens_list = dp["tokens"]
+        split_dp = [
+            {
+                "cfg": cfg,
+                "log_file": log_file,
+                "tokens": tokens_list[i:i + chunk_size],
+            } for i in range(0, len(tokens_list), chunk_size)
+        ]
+        new_data_points += split_dp
+
+    score_rows: List[Tuple[Dict[str, Any], int, int]] = worker_map(worker, run_pdm_score, new_data_points)
 
     pdm_score_df = pd.DataFrame(score_rows)
     num_sucessful_scenarios = pdm_score_df["valid"].sum()

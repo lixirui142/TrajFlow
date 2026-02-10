@@ -42,6 +42,27 @@ class TransfuserCallback(pl.Callback):
         self._num_rows = num_rows
         self._num_columns = num_columns
 
+    def on_before_optimizer_step(
+        self, trainer: pl.Trainer, lightning_module: pl.LightningModule, optimizer: torch.optim.Optimizer
+    ) -> None:
+        """
+        Callback to monitor gradient norms before the optimizer steps.
+        """
+        # Calculate the L2 norm of the gradients across all parameters
+        # max_norm=float('inf') means we just measure the norm, we don't clip it here.
+        grad_norm = torch.nn.utils.clip_grad_norm_(lightning_module.parameters(), max_norm=float('inf'))
+        lr = next(iter(optimizer.param_groups))['lr']
+        # Log the value. 'pl_module' allows us to access the logger easily.
+        # on_step=True ensures we see it update every batch, not just every epoch.
+        lightning_module.log("grad_norm", grad_norm, on_step=True, on_epoch=True, prog_bar=True)
+        lightning_module.log("lr", lr, on_step=True, on_epoch=True, prog_bar=True)
+
+        # print("---- 检测未使用的参数 ----")
+        # for name, param in lightning_module.named_parameters():
+        #     if param.grad is None and param.requires_grad:
+        #         print(f"未使用参数: {name}")
+        # print("---- 检测结束 ----")
+
     def on_validation_epoch_start(self, trainer: pl.Trainer, lightning_module: pl.LightningModule) -> None:
         """Inherited, see superclass."""
         pass
@@ -49,22 +70,21 @@ class TransfuserCallback(pl.Callback):
     def on_validation_epoch_end(self, trainer: pl.Trainer, lightning_module: pl.LightningModule) -> None:
         """Inherited, see superclass."""
         pass
-        """
-        device = lightning_module.device
-        for idx_plot in range(self._num_plots):
-            features, targets = next(iter(trainer.val_dataloaders))
-            features, targets = dict_to_device(features, device), dict_to_device(targets, device)
-            with torch.no_grad():
-                predictions = lightning_module.agent.forward(features)
+        # device = lightning_module.device
+        # for idx_plot in range(self._num_plots):
+        #     features, targets = next(iter(trainer.val_dataloaders))
+        #     features, targets = dict_to_device(features, device), dict_to_device(targets, device)
+        #     with torch.no_grad():
+        #         predictions = lightning_module.agent.forward(features)
 
-            features, targets, predictions = (
-                dict_to_device(features, "cpu"),
-                dict_to_device(targets, "cpu"),
-                dict_to_device(predictions, "cpu"),
-            )
-            grid = self._visualize_model(features, targets, predictions)
-            trainer.logger.experiment.add_image(f"val_plot_{idx_plot}", grid, global_step=trainer.current_epoch)
-        """
+        #     features, targets, predictions = (
+        #         dict_to_device(features, "cpu"),
+        #         dict_to_device(targets, "cpu"),
+        #         dict_to_device(predictions, "cpu"),
+        #     )
+        #     grid = self._visualize_model(features, targets, predictions)
+        #     trainer.logger.experiment.add_image(f"val_plot_{idx_plot}", grid, global_step=trainer.current_epoch)
+
 
     def on_test_epoch_start(self, trainer: pl.Trainer, lightning_module: pl.LightningModule) -> None:
         """Inherited, see superclass."""

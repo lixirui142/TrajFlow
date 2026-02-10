@@ -1,0 +1,4 @@
+export TRAIN_CONFIG=default_testing_4lidar_gv
+# cache dataset for training
+# python navsim/planning/script/run_dataset_caching.py agent=reward_dp_agent_v6_featv5 experiment_name=reward_dp_agent_v5 train_test_split=navtrain
+python navsim/planning/script/run_dataset_caching.py agent=reward_dp_agent_v6_1_ad experiment_name=debug train_test_split=navtest cache_path=$NAVSIM_EXP_ROOT/testing_cache_4lidar_gv

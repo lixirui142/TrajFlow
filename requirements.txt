@@ -1,4 +1,4 @@
-nuplan-devkit @ git+https://github.com/motional/nuplan-devkit/@nuplan-devkit-v1.2
+# nuplan-devkit @ git+https://github.com/motional/nuplan-devkit/@nuplan-devkit-v1.2
 scikit-learn==1.2.2
 positional-encodings==6.0.1
 
@@ -39,8 +39,8 @@ tornado  # Used in nuboard.py
 tqdm  # Used widely
 ujson  # Used in serialiation_callback.py
 
-torch==2.0.1
-torchvision==0.15.2
+# torch==2.0.1
+# torchvision==0.15.2
 pytorch-lightning==2.2.1
 tensorboard==2.16.2
 protobuf==4.25.3
