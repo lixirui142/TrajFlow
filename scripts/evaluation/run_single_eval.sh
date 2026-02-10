@@ -41,9 +41,10 @@ EVAL_EXP_NAME="${EXP_NAME}_eval"
 
 # 4. 运行评估
 
-python $NAVSIM_DEVKIT_ROOT/navsim/planning/script/run_pdm_score.py \
+EVAL=1 accelerate launch $NAVSIM_DEVKIT_ROOT/navsim/planning/script/run_pdm_score_fast.py \
         train_test_split=navtest \
         agent=$EXP_NAME \
         worker=ray_distributed \
         agent.checkpoint_path="'$CKPT'" \
-        experiment_name=$EVAL_EXP_NAME
+        experiment_name=$EVAL_EXP_NAME \
+        +feature_cache_path=/mnt/pfs-am/e2e-data/lixirui/navsim_workplace/exp/testing_cache_4lidar_gv

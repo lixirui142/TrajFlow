@@ -18,10 +18,43 @@ def transfuser_loss(
     :param config: global Transfuser config
     :return: combined loss value
     """
+    scorer_only = config.scorer_only if hasattr(config, "scorer_only") else False
+    decoder_only = config.decoder_only if hasattr(config, "decoder_only") else False
+    if scorer_only:
+        loss_dict = dict()
+        if 'score_loss' in predictions:
+            score_loss = predictions['score_loss']
+            loss = config.score_weight * score_loss
+            loss_dict["score_loss"] = score_loss
+            if "score_loss_sub" in predictions:
+                loss_dict.update(predictions["score_loss_sub"])
+            loss_dict["loss"] = loss
+        else:
+            loss_dict["loss"] = 0.
+            
+        return loss_dict
+    if decoder_only:
+        loss_dict = dict()
+
+        if "trajectory_loss" in predictions:
+            trajectory_loss = predictions["trajectory_loss"]
+        elif "trajectory" in predictions:
+            trajectory_loss = F.l1_loss(predictions["trajectory"], targets["trajectory"])
+        loss_dict['trajectory_loss'] = trajectory_loss
+        loss = config.trajectory_weight * trajectory_loss
+        if 'score_loss' in predictions:
+            score_loss = predictions['score_loss']
+            loss = loss + config.score_weight * score_loss
+            loss_dict["score_loss"] = score_loss
+            if "score_loss_sub" in predictions:
+                loss_dict.update(predictions["score_loss_sub"])
+             
+        loss_dict["loss"] = loss
+        return loss_dict
     # import ipdb; ipdb.set_trace()
     if "trajectory_loss" in predictions:
         trajectory_loss = predictions["trajectory_loss"]
-    else:
+    elif "trajectory" in predictions:
         trajectory_loss = F.l1_loss(predictions["trajectory"], targets["trajectory"])
     agent_class_loss, agent_box_loss = _agent_loss(targets, predictions, config)
     bev_semantic_loss = F.cross_entropy(
@@ -46,10 +79,17 @@ def transfuser_loss(
         score_loss = predictions['score_loss']
         loss = loss + config.score_weight * score_loss
         loss_dict["score_loss"] = score_loss
+        if "score_loss_sub" in predictions:
+            loss_dict.update(predictions["score_loss_sub"])
     if "transfuser_trajectory" in predictions:
         transfuser_trajectory_loss = F.l1_loss(predictions["transfuser_trajectory"], targets["trajectory"])
         loss = loss + config.transfuser_trajectory_weight * transfuser_trajectory_loss
         loss_dict["transfuser_trajectory_loss"] = transfuser_trajectory_loss
+    if 'vq_loss' in predictions:
+        vq_loss = predictions['vq_loss']
+        loss = loss + config.vq_weight * vq_loss
+        loss_dict["vq_loss"] = vq_loss
+        loss_dict["vq_perplexity"] = predictions['vq_perplexity']
     
     loss_dict["loss"] = loss
     # if "trajectory_loss_dict" in predictions:

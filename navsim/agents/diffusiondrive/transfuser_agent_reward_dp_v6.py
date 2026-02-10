@@ -91,6 +91,30 @@ class TransfuserAgent(AbstractAgent):
             ]
         self.load_state_dict({k.replace("agent.", ""): v for k, v in state_dict.items()})
 
+    def compute_trajectory(self, agent_input: AgentInput, multi_return = False) -> Trajectory:
+        """
+        Computes the ego vehicle trajectory.
+        :param current_input: Dataclass with agent inputs.
+        :return: Trajectory representing the predicted ego's position in future
+        """
+        self.eval()
+        features: Dict[str, torch.Tensor] = {}
+        # build features
+        for builder in self.get_feature_builders():
+            features.update(builder.compute_features(agent_input))
+
+        # add batch dimension
+        features = {k: v.unsqueeze(0) for k, v in features.items()}
+
+        # forward pass
+        with torch.no_grad():
+            predictions = self.forward(features, multi_return = multi_return)
+            poses = predictions["trajectory"].squeeze(0).numpy()
+
+        # extract trajectory
+        if not multi_return:
+            poses = Trajectory(poses)
+        return poses
 
     # def get_sensor_config(self) -> SensorConfig:
     #     """Inherited, see superclass."""
@@ -117,9 +141,9 @@ class TransfuserAgent(AbstractAgent):
         """Inherited, see superclass."""
         return [TransfuserFeatureBuilder(config=self._config)]
 
-    def forward(self, features: Dict[str, torch.Tensor], targets: Dict[str, torch.Tensor]=None) -> Dict[str, torch.Tensor]:
+    def forward(self, features: Dict[str, torch.Tensor], targets: Dict[str, torch.Tensor]=None, multi_return = False) -> Dict[str, torch.Tensor]:
         """Inherited, see superclass."""
-        return self._transfuser_model(features,targets=targets)
+        return self._transfuser_model(features,targets=targets,multi_return=multi_return)
         
     def compute_loss(
         self,

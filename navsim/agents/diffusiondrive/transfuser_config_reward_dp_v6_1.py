@@ -100,7 +100,7 @@ class TransfuserConfig:
         "ego_progress_key":"safe_ego_progress_normed",
         "return_both" : False
     }
-    # inference_pdm_score = 1.0
+    # inference_pdm_score = 0.97
 
     # min_lr = 1e-4
 

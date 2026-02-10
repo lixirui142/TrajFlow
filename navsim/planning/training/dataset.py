@@ -12,6 +12,7 @@ from navsim.common.dataloader import SceneLoader
 from navsim.planning.training.abstract_feature_target_builder import AbstractFeatureBuilder, AbstractTargetBuilder
 
 logger = logging.getLogger(__name__)
+DEBUG = os.environ["DEBUG"] if "DEBUG" in os.environ else "0"
 
 
 def load_feature_target_from_pickle(path: Path) -> Dict[str, torch.Tensor]:
@@ -37,6 +38,7 @@ class CacheOnlyDataset(torch.utils.data.Dataset):
         feature_builders: List[AbstractFeatureBuilder],
         target_builders: List[AbstractTargetBuilder],
         log_names: Optional[List[str]] = None,
+        train = True
     ):
         """
         Initializes the dataset module.
@@ -63,6 +65,11 @@ class CacheOnlyDataset(torch.utils.data.Dataset):
             log_names=self.log_names,
         )
         self.tokens = list(self._valid_cache_paths.keys())
+        self.train = train
+        if train:
+            reward_pack_path = "/mnt/pfs-am/e2e-data/lixirui/navsim_workplace/dataset/traj_pdm_v2/ori/navtrain_8192_density_score_normed.pkl"
+            with open(reward_pack_path, "rb") as f:
+                self.reward_pack = pickle.load(f)
 
     def __len__(self) -> int:
         """
@@ -95,6 +102,9 @@ class CacheOnlyDataset(torch.utils.data.Dataset):
         """
 
         valid_cache_paths: Dict[str, Path] = {}
+
+        if DEBUG == "1":
+            log_names = log_names[:5]
 
         for log_name in tqdm(log_names, desc="Loading Valid Caches"):
             log_path = cache_path / log_name
@@ -130,6 +140,11 @@ class CacheOnlyDataset(torch.utils.data.Dataset):
             targets.update(data_dict)
         
         features["token"] = token
+        
+        token_path = self._valid_cache_paths[token]
+        features["token_path"] = str(token_path)
+        if self.train:
+            features["reward"] = self.reward_pack[token]
 
         return (features, targets)
 
@@ -232,6 +247,8 @@ class Dataset(torch.utils.data.Dataset):
             targets.update(data_dict)
 
         features["token"] = token
+        token_path = self._valid_cache_paths[token]
+        features["token_path"] = str(token_path)
 
         return (features, targets)
 

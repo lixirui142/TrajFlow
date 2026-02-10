@@ -10,7 +10,7 @@ def filter_timestamp_dirs(dir_list):
     例如: 2025.11.27.10.01.25
     """
     # 定义正则模式: ^ 开始, \d 数字, {n} 重复n次, \. 转义点号, $ 结束
-    pattern = re.compile(r'^\d{4}\.\d{2}\.\d{2}\.\d{2}\.\d{2}\.\d{2}$')
+    pattern = re.compile(r'^\d{4}\.\d{2}\.\d{2}\.\d{2}\.\d{2}.*$')
     
     # 返回匹配成功的目录列表
     return [d for d in dir_list if pattern.match(d)]

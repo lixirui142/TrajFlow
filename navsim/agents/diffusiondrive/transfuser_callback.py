@@ -57,6 +57,12 @@ class TransfuserCallback(pl.Callback):
         lightning_module.log("grad_norm", grad_norm, on_step=True, on_epoch=True, prog_bar=True)
         lightning_module.log("lr", lr, on_step=True, on_epoch=True, prog_bar=True)
 
+        # print("---- 检测未使用的参数 ----")
+        # for name, param in lightning_module.named_parameters():
+        #     if param.grad is None and param.requires_grad:
+        #         print(f"未使用参数: {name}")
+        # print("---- 检测结束 ----")
+
     def on_validation_epoch_start(self, trainer: pl.Trainer, lightning_module: pl.LightningModule) -> None:
         """Inherited, see superclass."""
         pass

@@ -25,24 +25,26 @@ python $NAVSIM_DEVKIT_ROOT/navsim/planning/script/run_training.py \
         use_cache_without_dataset=True  \
         force_cache_computation=False
 
+bash scripts/evaluation/run_single_eval_multitraj.sh $EXP_NAME
+
 # 3. 获取 Checkpoint 路径
 # 注意：确保 scripts 文件夹在您执行此命令的目录下
-CKPT=$(python scripts/training/get_checkpoint_path.py --root "${ROOT_DIR}" --exp "${EXP_NAME}")
+# CKPT=$(python scripts/training/get_checkpoint_path.py --root "${ROOT_DIR}" --exp "${EXP_NAME}")
 
-if [ -z "$CKPT" ]; then
-    echo "Error: Could not find checkpoint for $EXP_NAME"
-    exit 1
-fi
+# if [ -z "$CKPT" ]; then
+#     echo "Error: Could not find checkpoint for $EXP_NAME"
+#     exit 1
+# fi
 
-echo "Checkpoint found: $CKPT"
+# echo "Checkpoint found: $CKPT"
 
-EVAL_EXP_NAME="${EXP_NAME}_eval"
+# EVAL_EXP_NAME="${EXP_NAME}_eval"
 
-# 4. 运行评估
+# # 4. 运行评估
 
-python $NAVSIM_DEVKIT_ROOT/navsim/planning/script/run_pdm_score.py \
-        train_test_split=navtest \
-        agent=$EXP_NAME \
-        worker=ray_distributed \
-        agent.checkpoint_path="'$CKPT'" \
-        experiment_name=$EVAL_EXP_NAME
+# EVAL=1 python $NAVSIM_DEVKIT_ROOT/navsim/planning/script/run_pdm_score.py \
+#         train_test_split=navtest \
+#         agent=$EXP_NAME \
+#         worker=ray_distributed \
+#         agent.checkpoint_path="'$CKPT'" \
+#         experiment_name=$EVAL_EXP_NAME

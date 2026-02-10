@@ -42,6 +42,20 @@ class Upsample1d(nn.Module):
         return self.conv(x)
 
 # V1
+# class SinusoidalPosEmb(nn.Module):
+#     def __init__(self, dim):
+#         super().__init__()
+#         self.dim = dim
+
+#     def forward(self, x):
+#         device = x.device
+#         half_dim = self.dim // 2
+#         emb = math.log(10000) / (half_dim - 1)
+#         emb = torch.exp(torch.arange(half_dim, device=device) * -emb)
+#         emb = x[:, None] * emb[None, :]
+#         emb = torch.cat((emb.sin(), emb.cos()), dim=-1)
+#         return emb
+
 class SinusoidalPosEmb(nn.Module):
     def __init__(self, dim):
         super().__init__()
@@ -50,10 +64,25 @@ class SinusoidalPosEmb(nn.Module):
     def forward(self, x):
         device = x.device
         half_dim = self.dim // 2
+        
+        # 计算缩放因子 (Frequencies)
+        # formula: exp(arange(0, half_dim) * -(log(10000) / (half_dim - 1)))
         emb = math.log(10000) / (half_dim - 1)
         emb = torch.exp(torch.arange(half_dim, device=device) * -emb)
-        emb = x[:, None] * emb[None, :]
+        
+        # 核心修改点：
+        # x[..., None] 将形状从 (d1, d2, ..., dn) 变为 (d1, d2, ..., dn, 1)
+        # emb[None, ..., :] 确保 emb 在前面的维度上进行广播
+        # 相乘后得到 (d1, d2, ..., dn, half_dim)
+        emb = x[..., None] * emb
+        
+        # 在最后一个维度拼接 sin 和 cos
         emb = torch.cat((emb.sin(), emb.cos()), dim=-1)
+        
+        # 如果 dim 是奇数，补一个零（通常 dim 建议设为偶数）
+        if self.dim % 2 == 1:
+            emb = torch.nn.functional.pad(emb, (0, 1))
+            
         return emb
 
 class ConditionalResidualBlock1D(nn.Module):

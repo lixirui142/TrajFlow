@@ -7,7 +7,7 @@ import matplotlib.pyplot as plt
 
 from navsim.agents.abstract_agent import AbstractAgent
 from navsim.common.dataclasses import Scene
-from navsim.visualization.config import BEV_PLOT_CONFIG, TRAJECTORY_CONFIG, CAMERAS_PLOT_CONFIG
+from navsim.visualization.config import BEV_PLOT_CONFIG, NEW_TAB_10, TRAJECTORY_CONFIG, CAMERAS_PLOT_CONFIG
 from navsim.visualization.bev import add_configured_bev_on_ax, add_trajectory_to_bev_ax
 from navsim.visualization.camera import add_annotations_to_camera_ax, add_lidar_to_camera_ax, add_camera_ax
 
@@ -91,6 +91,93 @@ def plot_bev_with_agent(scene: Scene, agent: AbstractAgent) -> Tuple[plt.Figure,
     configure_ax(ax)
 
     return fig, ax
+
+def get_traj_plot_config(index, color_map = NEW_TAB_10):
+    return {
+        "fill_color": color_map[index],
+        "fill_color_alpha": 1.0,
+        "line_color": color_map[index],
+        "line_color_alpha": 1.0,
+        "line_width": 2.0,
+        "line_style": "-",
+        "marker": "o",
+        "marker_size": 5,
+        "marker_edge_color": "black",
+        "zorder": 3,
+    }
+
+def plot_bev_with_trajectories(scene: Scene, trajectories, add_gt = False) -> Tuple[plt.Figure, plt.Axes]:
+    """
+    Plots agent and human trajectory in birds-eye-view visualization
+    :param scene: navsim scene dataclass
+    :param agent: navsim agent
+    :return: figure and ax object of matplotlib
+    """
+
+    human_trajectory = scene.get_future_trajectory()
+
+    frame_idx = scene.scene_metadata.num_history_frames - 1
+    fig, ax = plt.subplots(1, 1, figsize=BEV_PLOT_CONFIG["figure_size"])
+    add_configured_bev_on_ax(ax, scene.map_api, scene.frames[frame_idx])
+    for i, trajectory in enumerate(trajectories):
+        add_trajectory_to_bev_ax(ax, trajectory, get_traj_plot_config(i))
+        # add_trajectory_to_bev_ax(ax, agent_trajectory, TRAJECTORY_CONFIG["agent"])
+    if add_gt:
+        add_trajectory_to_bev_ax(ax, human_trajectory, TRAJECTORY_CONFIG["human"])
+    configure_bev_ax(ax)
+    configure_ax(ax)
+
+    return fig, ax
+
+
+def frame_plot_to_pil_trajectories(
+    scene: Scene,
+    trajectories_list,
+    add_gt = False
+) -> List[Image.Image]:
+    """
+    Plots a frame according to plotting function and return a list of PIL images
+    :param callable_frame_plot: callable to plot a single frame
+    :param scene: navsim scene dataclass
+    :param frame_indices: list of indices to save
+    :return: list of PIL images
+    """
+
+    images: List[Image.Image] = []
+
+    for trajectories in tqdm(trajectories_list, desc="Rendering frames"):
+        fig, ax = plot_bev_with_trajectories(scene, trajectories, add_gt = add_gt)
+
+        # Creating PIL image from fig
+        buf = io.BytesIO()
+        fig.savefig(buf, format="png")
+        buf.seek(0)
+        images.append(Image.open(buf).copy())
+
+        # close buffer and figure
+        buf.close()
+        plt.close(fig)
+
+    return images
+
+
+def frame_plot_to_gif_with_trajectories(
+    file_name: str,
+    scene: Scene,
+    trajectories_list,
+    duration: float = 500,
+    add_gt = False
+) -> None:
+    """
+    Saves a frame-wise plotting function as GIF (hard G)
+    :param callable_frame_plot: callable to plot a single frame
+    :param scene: navsim scene dataclass
+    :param frame_indices: list of indices
+    :param file_name: file path for saving to save
+    :param duration: frame interval in ms, defaults to 500
+    """
+    images = frame_plot_to_pil_trajectories(scene, trajectories_list, add_gt = add_gt)
+    images[0].save(file_name, save_all=True, append_images=images[1:], duration=duration, loop=0)
 
 
 def plot_cameras_frame(scene: Scene, frame_idx: int) -> Tuple[plt.Figure, Any]:
